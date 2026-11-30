@@ -237,6 +237,10 @@ struct App {
             migration.commit();
         }
         Transaction migration(db());
+        const bool old_devices = Statement(db(), "SELECT 1 FROM sqlite_master WHERE type='table' AND name='devices'").step()
+            && !Statement(db(), "SELECT 1 FROM pragma_table_info('devices') WHERE name='name'").step();
+        if (old_devices)
+            execute_sql(db(), "ALTER TABLE devices RENAME TO old_devices");
         execute_sql(db(), R"SQL(
             CREATE TABLE IF NOT EXISTS accounts (
                 username TEXT PRIMARY KEY,
@@ -249,7 +253,8 @@ struct App {
                 expires INTEGER NOT NULL
             );
             CREATE TABLE IF NOT EXISTS devices (
-                id INTEGER PRIMARY KEY,
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL DEFAULT '',
                 username TEXT NOT NULL REFERENCES accounts(username),
                 key_hash TEXT NOT NULL UNIQUE,
                 last_seen INTEGER,
@@ -257,8 +262,15 @@ struct App {
                 address TEXT,
                 specs TEXT
             );
-            CREATE INDEX IF NOT EXISTS devices_by_username ON devices(username);
         )SQL");
+        if (old_devices) {
+            execute_sql(db(), R"SQL(
+                INSERT INTO devices (id, username, key_hash, last_seen, connected_at, address, specs)
+                SELECT id, username, key_hash, last_seen, connected_at, address, specs FROM old_devices;
+                DROP TABLE old_devices;
+            )SQL");
+        }
+        execute_sql(db(), "CREATE INDEX IF NOT EXISTS devices_by_username ON devices(username)");
         if (Statement(db(), "SELECT 1 FROM pragma_table_info('accounts') WHERE name = 'device_key'").step()) {
             execute_sql(db(), R"SQL(
                 INSERT INTO devices (username, key_hash, last_seen)
@@ -441,7 +453,7 @@ struct App {
     void device_status(evhttp_request* request, const std::string& username)
     {
         Statement lookup(db(), R"SQL(
-            SELECT id, last_seen, connected_at, address, specs FROM devices WHERE username = ?1 ORDER BY id
+            SELECT id, last_seen, connected_at, address, specs, name FROM devices WHERE username = ?1 ORDER BY id
         )SQL");
         lookup.bind(1, username);
         const auto cutoff = std::time(nullptr) - device_checkin_seconds * 3;
@@ -450,7 +462,7 @@ struct App {
             const auto last_seen = lookup.number(1);
             auto specs = Json::parse(lookup.text(4), nullptr, false);
             devices.push_back({
-                {"id", lookup.number(0)}, {"lastSeen", last_seen}, {"connectedAt", lookup.number(2)},
+                {"id", lookup.number(0)}, {"name", lookup.text(5)}, {"lastSeen", last_seen}, {"connectedAt", lookup.number(2)},
                 {"address", lookup.text(3)}, {"online", last_seen > cutoff},
                 {"specs", specs.is_object() ? std::move(specs) : Json::object()}
             });
@@ -484,6 +496,30 @@ struct App {
             id = sqlite3_last_insert_rowid(db());
         }
         json_reply(request, 200, {{"id", id}, {"key", token}});
+    }
+
+    void edit_device(evhttp_request* request, const std::string& username, const Json& data, bool remove)
+    {
+        const auto id = data.find("id");
+        if (id == data.end() || !id->is_number_integer())
+            return fail(request, 400, "Invalid device ID.");
+
+        Statement edit(db(), remove ? "DELETE FROM devices WHERE username = ?1 AND id = ?2"
+                                    : "UPDATE devices SET name = ?3 WHERE username = ?1 AND id = ?2");
+        edit.bind(1, username);
+        edit.bind(2, id->get<std::int64_t>());
+        if (!remove) {
+            if (!data.contains("name") || !data["name"].is_string())
+                return fail(request, 400, "A device name is required.");
+            const auto name = field(data, "name");
+            if (name.size() > 256 || name.find_first_of("\r\n") != std::string::npos || name.find('\0') != std::string::npos)
+                return fail(request, 400, "Use a single-line name of up to 256 bytes.");
+            edit.bind(3, name);
+        }
+        edit.step();
+        if (sqlite3_changes(db()) != 1)
+            return fail(request, 404, "Device not found.");
+        reply(request, 204, "application/json", {});
     }
 
     bool device_checkin(const std::string& key, const std::string& address, bool first, std::string_view specs)
@@ -544,6 +580,11 @@ struct App {
                 return login(request, read_json(request));
             if (path == "/api/logout")
                 return logout(request);
+            if (path == "/api/device/rename" || path == "/api/device/delete") {
+                if (const auto username = account(request))
+                    return edit_device(request, *username, read_json(request), path == "/api/device/delete");
+                return fail(request, 401, "Sign in to manage your devices.");
+            }
             if (path == "/api/device/key") {
                 if (const auto username = account(request))
                     return device_key(request, *username, read_json(request));

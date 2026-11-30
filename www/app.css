@@ -112,18 +112,37 @@ main.signed-in {
 #add-device { align-self: start; }
 #device-list { display: grid; gap: .25rem; }
 
-#device-list button {
+.device-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  border: 1px solid var(--line);
+  border-radius: .25rem;
+}
+
+.device-row:has(.select-device[aria-pressed="true"]) { background: var(--background); }
+
+.device-row:has(.select-device:is(:hover, :focus-visible)) {
+  background: var(--background);
+  border-color: var(--muted);
+}
+
+.device-row button {
   overflow-wrap: anywhere;
   background: none;
   color: var(--text);
-  border-color: transparent;
+  border: 0;
   text-align: left;
 }
 
-#device-list button[aria-pressed="true"] {
-  background: var(--background);
-  border-color: var(--line);
+.device-row .delete-device { color: var(--error); display: grid; place-items: center; padding-inline: .5rem; }
+.device-row .delete-device:is(:hover, :focus-visible) { background: #f7e6e4; }
+.delete-device svg { opacity: 0; }
+:where(.device-row:hover, .device-row:has(:focus-visible)) .delete-device svg { opacity: .5; }
+@media (hover: none) and (pointer: coarse) {
+  .delete-device svg { opacity: .5; }
 }
+.delete-device:is(:hover, :focus-visible) svg { opacity: 1; }
+.device-title { display: flex; align-items: baseline; gap: .75rem; }
 
 #account {
   display: flex;

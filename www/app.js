@@ -52,13 +52,16 @@ async function request(path, payload) {
   return content;
 }
 
-const deviceName = (device) => typeof device.specs.hostname === "string" && device.specs.hostname
-  ? device.specs.hostname
-  : "Device " + device.id;
+function deviceName(device) {
+  const hostname = typeof device.specs.hostname === "string" ? device.specs.hostname : "";
+  if (device.name && hostname) return device.name + " [" + hostname + "]";
+  return device.name || hostname || "Device " + device.id;
+}
+
 const dateText = (seconds) => seconds ? new Date(seconds * 1000).toLocaleString() : "—";
 
 function renderSelection() {
-  for (const button of byId("device-list").children) {
+  for (const button of byId("device-list").querySelectorAll(".select-device")) {
     button.setAttribute("aria-pressed", Number(button.dataset.id) === selectedDevice);
   }
   const device = devices.find(({ id }) => id === selectedDevice);
@@ -94,13 +97,23 @@ function renderDevices(data) {
   byId("account-username").textContent = data.username;
   const list = byId("device-list");
   for (const [index, device] of devices.entries()) {
-    const button = list.children[index] ?? list.appendChild(document.createElement("button"));
-    button.type = "button";
+    if (!list.children[index]) list.append(byId("device-row").content.cloneNode(true));
+    const row = list.children[index];
+    row.dataset.id = device.id;
+    const button = row.querySelector(".select-device");
     button.dataset.id = device.id;
     const name = deviceName(device);
     if (button.textContent !== name) button.textContent = name;
+    const trash = row.querySelector(".delete-device");
+    trash.title = "Delete " + name;
+    trash.setAttribute("aria-label", trash.title);
   }
   while (list.children.length > devices.length) list.lastElementChild.remove();
+  if (!devices.some(({ id }) => id === enrollmentDevice)) {
+    enrollmentDevice = undefined;
+    byId("enrollment-key").value = "";
+  }
+  if (!devices.some(({ id }) => id === selectedDevice)) selectedDevice = undefined;
   renderSelection();
 }
 
@@ -197,9 +210,32 @@ onClick("sign-out", async () => {
   await request("/api/logout", {});
   show("login");
 });
-byId("device-list").addEventListener("click", (event) => {
-  selectedDevice = Number(event.target.dataset.id);
-  renderSelection();
+byId("device-list").addEventListener("click", async (event) => {
+  const button = event.target.closest("button");
+  if (!button) return;
+  const id = Number(button.closest(".device-row").dataset.id);
+  if (button.classList.contains("select-device")) {
+    selectedDevice = id;
+    renderSelection();
+    return;
+  }
+
+  const device = devices.find((device) => device.id === id);
+  if (!window.confirm("Delete " + deviceName(device) + " and revoke its device key?")) return;
+  try {
+    await request("/api/device/delete", { id });
+    if (page === "dashboard") await refresh();
+  } catch (error) {
+    notify(error.message, true);
+  }
+});
+
+onClick("rename-device", async () => {
+  const device = devices.find(({ id }) => id === selectedDevice);
+  const name = window.prompt("Device name (leave blank to use the hostname)", device.name || "");
+  if (name === null) return;
+  await request("/api/device/rename", { id: device.id, name: name.trim() });
+  if (page === "dashboard") await refresh();
 });
 
 async function issueDeviceKey(payload) {

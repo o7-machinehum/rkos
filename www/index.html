@@ -71,6 +71,16 @@
         <h1 id="devices-heading">Devices</h1>
         <button id="add-device" class="secondary" type="button">Add device</button>
         <div id="device-list"></div>
+        <template id="device-row">
+          <div class="device-row">
+            <button type="button" class="select-device"></button>
+            <button type="button" class="delete-device">
+              <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7"/>
+              </svg>
+            </button>
+          </div>
+        </template>
         <div id="account">
           <span id="account-username"></span>
           <button id="sign-out" class="link" type="button">Sign out</button>
@@ -80,7 +90,10 @@
       <div id="device-pane">
         <p id="device-empty"></p>
         <section id="device-info" hidden>
-          <h2 id="device-host"></h2>
+          <div class="device-title">
+            <h2 id="device-host"></h2>
+            <button id="rename-device" type="button" class="link">Rename</button>
+          </div>
           <dl>
             <dt>Status</dt><dd id="device-status"></dd>
             <dt>Last connection</dt><dd id="device-connected"></dd>
