@@ -14,7 +14,7 @@ target_link_libraries(c2kitd PRIVATE PkgConfig::EVENT PkgConfig::SODIUM
     PkgConfig::EVENT_SSL PkgConfig::SQLITE OpenSSL::SSL nlohmann_json::nlohmann_json)
 
 add_executable(c2kitc c2kitc/main.cpp)
-target_link_libraries(c2kitc PRIVATE PkgConfig::EVENT PkgConfig::EVENT_SSL OpenSSL::SSL)
+target_link_libraries(c2kitc PRIVATE PkgConfig::EVENT PkgConfig::EVENT_SSL OpenSSL::SSL nlohmann_json::nlohmann_json)
 
 foreach(target c2kitd c2kitc)
     target_include_directories(${target} PRIVATE common)

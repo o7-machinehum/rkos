@@ -1,9 +1,10 @@
 #include "device_listener.h"
 
 #include <arpa/inet.h>
+#include <event2/buffer.h>
 #include <event2/event.h>
 
-#include <array>
+#include <cstdlib>
 #include <ctime>
 #include <iostream>
 
@@ -35,7 +36,7 @@ TlsContext DeviceListener::load_tls(const std::filesystem::path& cert, const std
 }
 
 DeviceListener::DeviceListener(event_base* loop, const std::string& bind, int port,
-                               TlsContext tls, std::function<bool(const std::string&)> checkin)
+                               TlsContext tls, Checkin checkin)
     : checkin_(std::move(checkin)), tls_(std::move(tls))
 {
     const auto target = bind + ":" + std::to_string(port);
@@ -44,9 +45,9 @@ DeviceListener::DeviceListener(event_base* loop, const std::string& bind, int po
     address.sin_port = htons(port);
     if (inet_pton(AF_INET, bind.c_str(), &address.sin_addr) != 1)
         throw std::invalid_argument("device_bind must be an IPv4 address.");
-    listener_.reset(evconnlistener_new_bind(loop, [](evconnlistener*, evutil_socket_t fd, sockaddr*, int, void* state) {
+    listener_.reset(evconnlistener_new_bind(loop, [](evconnlistener*, evutil_socket_t fd, sockaddr* peer_address, int, void* state) {
         try {
-            static_cast<DeviceListener*>(state)->accept(fd);
+            static_cast<DeviceListener*>(state)->accept(fd, peer_address);
         } catch (const std::exception& error) {
             std::cerr << "Could not accept device: " << error.what() << '\n';
         }
@@ -57,7 +58,7 @@ DeviceListener::DeviceListener(event_base* loop, const std::string& bind, int po
     std::cout << "Device TLS listener: " << target << std::endl;
 }
 
-void DeviceListener::accept(evutil_socket_t fd)
+void DeviceListener::accept(evutil_socket_t fd, const sockaddr* address)
 {
     std::unique_ptr<SSL, decltype(&SSL_free)> ssl(peers_.size() < 128 ? SSL_new(tls_.get()) : nullptr, &SSL_free);
     if (!ssl) {
@@ -73,7 +74,9 @@ void DeviceListener::accept(evutil_socket_t fd)
         return;
     }
     ssl.release();
-    Peer peer{TlsSocket(socket, &bufferevent_free)};
+    char ip[INET_ADDRSTRLEN]{};
+    inet_ntop(AF_INET, &reinterpret_cast<const sockaddr_in*>(address)->sin_addr, ip, sizeof ip);
+    Peer peer{TlsSocket(socket, &bufferevent_free), ip, {}};
     peers_.emplace(socket, std::move(peer));
     bufferevent_setcb(socket, [](bufferevent* socket, void* state) {
         auto& self = *static_cast<DeviceListener*>(state);
@@ -92,7 +95,7 @@ void DeviceListener::accept(evutil_socket_t fd)
     }, this);
     const timeval handshake_timeout{10, 0};
     bufferevent_set_timeouts(socket, &handshake_timeout, &handshake_timeout);
-    bufferevent_setwatermark(socket, EV_READ, device_key_size + 1, device_key_size + 1);
+    bufferevent_setwatermark(socket, EV_READ, 1, device_frame_limit);
     if (bufferevent_enable(socket, EV_READ | EV_WRITE) != 0)
         peers_.erase(socket);
 }
@@ -100,15 +103,28 @@ void DeviceListener::accept(evutil_socket_t fd)
 void DeviceListener::read(Peer& peer)
 {
     auto* socket = peer.socket.get();
-    std::array<char, device_key_size + 1> frame;
+    auto* input = bufferevent_get_input(socket);
+    std::size_t length = 0;
+    std::unique_ptr<char, decltype(&std::free)> line(evbuffer_readln(input, &length, EVBUFFER_EOL_LF), &std::free);
+    if (!line) {
+        if (evbuffer_get_length(input) >= device_frame_limit)
+            peers_.erase(socket);
+        return;
+    }
+
+    // Older clients still send only the key followed by LF.
+    const std::string_view frame(line.get(), length);
+    const std::string key(frame.substr(0, device_key_size));
     const auto now = std::chrono::steady_clock::now();
-    if (bufferevent_read(socket, frame.data(), frame.size()) != frame.size() ||
-        frame.back() != '\n' || now < peer.next_checkin ||
-        !valid_token(std::string_view(frame.data(), device_key_size)) ||
-        !checkin_(std::string(frame.data(), device_key_size))) {
+    const bool first = peer.key.empty();
+    if (length >= device_frame_limit || now < peer.next_checkin || !valid_token(key) ||
+        (!first && key != peer.key) ||
+        (length != device_key_size && (length <= device_key_size + 1 || frame[device_key_size] != ' ')) ||
+        !checkin_(key, peer.address, first, length > device_key_size ? frame.substr(device_key_size + 1) : "")) {
         peers_.erase(socket);
         return;
     }
+    peer.key = key;
     peer.next_checkin = now + std::chrono::seconds(5);
     const timeval timeout{device_checkin_seconds * 3, 0};
     bufferevent_set_timeouts(socket, &timeout, &timeout);

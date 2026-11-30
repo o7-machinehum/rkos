@@ -5,11 +5,16 @@
 #include <arpa/inet.h>
 #include <event2/dns.h>
 #include <event2/event.h>
+#include <nlohmann/json.hpp>
 #include <openssl/x509v3.h>
+#include <sys/sysinfo.h>
+#include <sys/utsname.h>
+#include <unistd.h>
 
 #include <array>
 #include <chrono>
 #include <csignal>
+#include <cstdint>
 #include <iostream>
 #include <thread>
 
@@ -19,6 +24,21 @@ bool ipv4_address(const std::string& address)
 {
     in_addr parsed{};
     return inet_pton(AF_INET, address.c_str(), &parsed) == 1;
+}
+
+std::string device_specs()
+{
+    utsname host{};
+    struct sysinfo memory{};
+    uname(&host);
+    sysinfo(&memory);
+    const nlohmann::json specs = {
+        {"hostname", host.nodename}, {"system", host.sysname},
+        {"kernel", host.release}, {"architecture", host.machine},
+        {"cpus", sysconf(_SC_NPROCESSORS_ONLN)},
+        {"memoryBytes", static_cast<std::uint64_t>(memory.totalram) * memory.mem_unit}
+    };
+    return specs.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
 }
 
 struct Connection {
@@ -35,7 +55,8 @@ struct Connection {
     void send_checkin()
     {
         waiting_for_reply = true;
-        if (bufferevent_write(socket.get(), checkin.data(), checkin.size()) != 0)
+        const auto frame = registered ? checkin + '\n' : checkin + ' ' + device_specs() + '\n';
+        if (bufferevent_write(socket.get(), frame.data(), frame.size()) != 0)
             event_base_loopbreak(loop.get());
     }
 
@@ -69,7 +90,7 @@ struct Connection {
         if (!socket)
             throw std::runtime_error("Could not create TLS connection.");
         ssl.release();
-        checkin = config.get("device_key") + '\n';
+        checkin = config.get("device_key");
         timer.reset(evtimer_new(loop.get(), [](evutil_socket_t, short, void* state) {
             static_cast<Connection*>(state)->send_checkin();
         }, this));

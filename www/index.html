@@ -67,28 +67,41 @@
     </section>
 
     <section id="dashboard" hidden>
-      <h1>Your device</h1>
-      <div class="device">
-        <div class="device-heading">
-          <h2 id="device-host">No device connected</h2>
-          <span id="device-status"></span>
+      <aside class="device-sidebar" aria-labelledby="devices-heading">
+        <h1 id="devices-heading">Devices</h1>
+        <button id="add-device" class="secondary" type="button">Add device</button>
+        <div id="device-list"></div>
+        <div id="account">
+          <span id="account-username"></span>
+          <button id="sign-out" class="link" type="button">Sign out</button>
         </div>
-        <p id="device-detail"></p>
-      </div>
-      <div class="setup">
-        <button id="device-key" class="secondary" type="button">Create device key</button>
-        <div id="enrollment" hidden>
-          <label for="enrollment-key">Device key</label>
-          <div class="input-row">
-            <input id="enrollment-key" class="mono" readonly spellcheck="false">
-            <button id="copy-key" class="secondary" type="button">Copy</button>
+      </aside>
+
+      <div id="device-pane">
+        <p id="device-empty"></p>
+        <section id="device-info" hidden>
+          <h2 id="device-host"></h2>
+          <dl>
+            <dt>Status</dt><dd id="device-status"></dd>
+            <dt>Last connection</dt><dd id="device-connected"></dd>
+            <dt>Last check-in</dt><dd id="device-last-seen"></dd>
+            <dt>IP address</dt><dd id="device-address" class="mono"></dd>
+            <dt>Operating system</dt><dd id="device-system"></dd>
+            <dt>Kernel</dt><dd id="device-kernel"></dd>
+            <dt>Architecture</dt><dd id="device-architecture"></dd>
+            <dt>Logical CPUs</dt><dd id="device-cpus"></dd>
+            <dt>Memory</dt><dd id="device-memory"></dd>
+          </dl>
+          <button id="replace-key" class="link" type="button">Replace device key</button>
+          <div id="enrollment" hidden>
+            <label for="enrollment-key">Device key</label>
+            <div class="input-row">
+              <input id="enrollment-key" class="mono" readonly spellcheck="false">
+              <button id="copy-key" class="secondary" type="button">Copy</button>
+            </div>
+            <p>Save this key as <code>device_key</code> in the device’s <code>/etc/c2kitc.conf</code> config file.</p>
           </div>
-          <p>Save this key as <code>device_key</code> in the device’s <code>/etc/c2kitc.conf</code> config file.</p>
-        </div>
-      </div>
-      <div id="account" hidden>
-        <span id="account-username"></span>
-        <button id="sign-out" type="button" class="secondary">Sign out</button>
+        </section>
       </div>
     </section>
 

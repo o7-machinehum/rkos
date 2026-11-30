@@ -4,7 +4,9 @@ const byId = (id) => document.getElementById(id);
 const pages = ["login", "register", "about", "recover", "recovery-key", "dashboard"];
 let page;
 let refreshId = 0;
-let keyIssued = false;
+let devices = [];
+let selectedDevice;
+let enrollmentDevice;
 let recoveryNext;
 
 function notify(text = "", error = false) {
@@ -19,10 +21,16 @@ function show(next) {
   page = next;
   byId("loading").hidden = true;
   for (const name of pages) byId(name).hidden = name !== next;
-  byId("account").hidden = next !== "dashboard";
+  const signedIn = next === "dashboard";
+  const main = document.querySelector("main");
+  main.classList.toggle("signed-in", signedIn);
+  main.querySelector(".logo").hidden = signedIn;
+  (signedIn ? byId("device-pane") : main).append(byId("message"));
   if (next !== "recovery-key") byId("recovery-key-value").value = "";
-  if (next !== "dashboard") {
-    byId("enrollment").hidden = true;
+  if (!signedIn) {
+    devices = [];
+    selectedDevice = enrollmentDevice = undefined;
+    byId("device-list").replaceChildren();
     byId("enrollment-key").value = "";
   }
   notify();
@@ -44,19 +52,56 @@ async function request(path, payload) {
   return content;
 }
 
-function renderDevice(data) {
-  const { device } = data;
-  keyIssued = data.keyIssued;
+const deviceName = (device) => typeof device.specs.hostname === "string" && device.specs.hostname
+  ? device.specs.hostname
+  : "Device " + device.id;
+const dateText = (seconds) => seconds ? new Date(seconds * 1000).toLocaleString() : "—";
+
+function renderSelection() {
+  for (const button of byId("device-list").children) {
+    button.setAttribute("aria-pressed", Number(button.dataset.id) === selectedDevice);
+  }
+  const device = devices.find(({ id }) => id === selectedDevice);
+  byId("device-empty").hidden = Boolean(device);
+  byId("device-empty").textContent = devices.length ? "Select a device." : "Add a device to get started.";
+  byId("device-info").hidden = !device;
+  byId("enrollment").hidden = !device || enrollmentDevice !== device.id;
+  if (!device) return;
+
+  const { specs } = device;
+  const fields = {
+    host: deviceName(device),
+    status: device.online ? "Online" : device.lastSeen ? "Offline" : "Waiting for check-in",
+    connected: dateText(device.connectedAt),
+    "last-seen": dateText(device.lastSeen),
+    address: device.address,
+    system: specs.system,
+    kernel: specs.kernel,
+    architecture: specs.architecture,
+    cpus: Number.isSafeInteger(specs.cpus) && specs.cpus > 0 ? String(specs.cpus) : "",
+    memory: Number.isFinite(specs.memoryBytes) && specs.memoryBytes > 0
+      ? (specs.memoryBytes / 1024 ** 3).toLocaleString(undefined, { maximumFractionDigits: 1 }) + " GiB"
+      : "",
+  };
+  for (const [field, value] of Object.entries(fields)) {
+    byId("device-" + field).textContent = typeof value === "string" && value ? value : "—";
+  }
+  byId("device-status").dataset.online = String(device.online);
+}
+
+function renderDevices(data) {
+  devices = data.devices;
   byId("account-username").textContent = data.username;
-  byId("device-key").textContent = keyIssued ? "Replace device key" : "Create device key";
-  byId("device-host").textContent = device ? "Enrolled device" : "No device connected";
-  byId("device-status").textContent = device ? (device.online ? "Online" : "Offline") : "";
-  byId("device-status").dataset.online = String(device?.online === true);
-  byId("device-detail").textContent = device
-    ? "Last seen " + new Date(device.lastSeen * 1000).toLocaleString()
-    : keyIssued
-      ? "Waiting for c2kitc to connect."
-      : "Create a key to connect your device.";
+  const list = byId("device-list");
+  for (const [index, device] of devices.entries()) {
+    const button = list.children[index] ?? list.appendChild(document.createElement("button"));
+    button.type = "button";
+    button.dataset.id = device.id;
+    const name = deviceName(device);
+    if (button.textContent !== name) button.textContent = name;
+  }
+  while (list.children.length > devices.length) list.lastElementChild.remove();
+  renderSelection();
 }
 
 async function refresh() {
@@ -65,7 +110,7 @@ async function refresh() {
     const data = await request("/api/device");
     if (id !== refreshId) return;
     if (page !== "dashboard") show("dashboard");
-    renderDevice(data);
+    renderDevices(data);
   } catch (error) {
     if (id !== refreshId) return;
     if (error.status === 401) {
@@ -152,13 +197,23 @@ onClick("sign-out", async () => {
   await request("/api/logout", {});
   show("login");
 });
-onClick("device-key", async () => {
-  if (keyIssued && !window.confirm("Replace the device key? The current device will be disconnected.")) return;
-  const data = await request("/api/device/key", {});
+byId("device-list").addEventListener("click", (event) => {
+  selectedDevice = Number(event.target.dataset.id);
+  renderSelection();
+});
+
+async function issueDeviceKey(payload) {
+  const data = await request("/api/device/key", payload);
   if (page !== "dashboard") return;
+  selectedDevice = enrollmentDevice = data.id;
   byId("enrollment-key").value = data.key;
-  byId("enrollment").hidden = false;
   await refresh();
+}
+
+onClick("add-device", () => issueDeviceKey({}));
+onClick("replace-key", async () => {
+  if (!window.confirm("Replace this device’s key? The device will need the new key to reconnect.")) return;
+  await issueDeviceKey({ id: selectedDevice });
 });
 
 async function copy(input, label) {

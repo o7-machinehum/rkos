@@ -128,7 +128,7 @@ public:
             throw std::runtime_error(sqlite3_errmsg(db));
     }
 
-    void bind(int index, const std::string& value)
+    void bind(int index, std::string_view value)
     {
         if (sqlite3_bind_text(statement_.get(), index, value.data(), value.size(), SQLITE_TRANSIENT) != SQLITE_OK)
             throw std::runtime_error("Could not bind SQLite text.");
@@ -236,20 +236,37 @@ struct App {
             )SQL");
             migration.commit();
         }
+        Transaction migration(db());
         execute_sql(db(), R"SQL(
             CREATE TABLE IF NOT EXISTS accounts (
                 username TEXT PRIMARY KEY,
                 password TEXT NOT NULL,
-                recovery_hash TEXT,
-                device_key TEXT UNIQUE,
-                last_seen INTEGER
+                recovery_hash TEXT
             );
             CREATE TABLE IF NOT EXISTS sessions (
                 token TEXT PRIMARY KEY,
                 username TEXT NOT NULL REFERENCES accounts(username),
                 expires INTEGER NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS devices (
+                id INTEGER PRIMARY KEY,
+                username TEXT NOT NULL REFERENCES accounts(username),
+                key_hash TEXT NOT NULL UNIQUE,
+                last_seen INTEGER,
+                connected_at INTEGER,
+                address TEXT,
+                specs TEXT
+            );
+            CREATE INDEX IF NOT EXISTS devices_by_username ON devices(username);
         )SQL");
+        if (Statement(db(), "SELECT 1 FROM pragma_table_info('accounts') WHERE name = 'device_key'").step()) {
+            execute_sql(db(), R"SQL(
+                INSERT INTO devices (username, key_hash, last_seen)
+                SELECT username, device_key, last_seen FROM accounts WHERE device_key IS NOT NULL;
+                UPDATE accounts SET device_key = NULL, last_seen = NULL WHERE device_key IS NOT NULL;
+            )SQL");
+        }
+        migration.commit();
     }
 
     sqlite3* db() const { return database.get(); }
@@ -424,37 +441,66 @@ struct App {
     void device_status(evhttp_request* request, const std::string& username)
     {
         Statement lookup(db(), R"SQL(
-            SELECT device_key IS NOT NULL, last_seen FROM accounts WHERE username = ?1
+            SELECT id, last_seen, connected_at, address, specs FROM devices WHERE username = ?1 ORDER BY id
         )SQL");
         lookup.bind(1, username);
-        lookup.step();
-        const auto last_seen = lookup.number(1);
-        Json device;
-        if (last_seen > 0) {
-            device = {
-                {"lastSeen", last_seen}, {"online", last_seen > std::time(nullptr) - device_checkin_seconds * 3}
-            };
+        const auto cutoff = std::time(nullptr) - device_checkin_seconds * 3;
+        auto devices = Json::array();
+        while (lookup.step()) {
+            const auto last_seen = lookup.number(1);
+            auto specs = Json::parse(lookup.text(4), nullptr, false);
+            devices.push_back({
+                {"id", lookup.number(0)}, {"lastSeen", last_seen}, {"connectedAt", lookup.number(2)},
+                {"address", lookup.text(3)}, {"online", last_seen > cutoff},
+                {"specs", specs.is_object() ? std::move(specs) : Json::object()}
+            });
         }
-        json_reply(request, 200, {{"username", username}, {"keyIssued", lookup.number(0) != 0}, {"device", device}});
+        json_reply(request, 200, {{"username", username}, {"devices", std::move(devices)}});
     }
 
-    void replace_key(evhttp_request* request, const std::string& username)
+    void device_key(evhttp_request* request, const std::string& username, const Json& data)
     {
         const auto token = random_token();
-        Statement update(db(), R"SQL(
-            UPDATE accounts SET device_key = ?1, last_seen = NULL WHERE username = ?2
-        )SQL");
-        update.bind(1, token_hash(token));
-        update.bind(2, username);
-        update.step();
-        json_reply(request, 200, {{"key", token}});
+        std::int64_t id;
+        if (const auto device = data.find("id"); device != data.end()) {
+            if (!device->is_number_integer())
+                return fail(request, 400, "Invalid device ID.");
+            id = device->get<std::int64_t>();
+            Statement update(db(), R"SQL(
+                UPDATE devices SET key_hash = ?1, last_seen = NULL, connected_at = NULL, address = NULL
+                WHERE username = ?2 AND id = ?3
+            )SQL");
+            update.bind(1, token_hash(token));
+            update.bind(2, username);
+            update.bind(3, id);
+            update.step();
+            if (sqlite3_changes(db()) != 1)
+                return fail(request, 404, "Device not found.");
+        } else {
+            Statement insert(db(), "INSERT INTO devices (key_hash, username) VALUES (?1, ?2)");
+            insert.bind(1, token_hash(token));
+            insert.bind(2, username);
+            insert.step();
+            id = sqlite3_last_insert_rowid(db());
+        }
+        json_reply(request, 200, {{"id", id}, {"key", token}});
     }
 
-    bool device_checkin(const std::string& key)
+    bool device_checkin(const std::string& key, const std::string& address, bool first, std::string_view specs)
     {
-        Statement update(db(), "UPDATE accounts SET last_seen = ?1 WHERE device_key = ?2");
+        if (!specs.empty() && !Json::parse(specs, nullptr, false).is_object())
+            return false;
+
+        Statement update(db(), R"SQL(
+            UPDATE devices SET last_seen = ?1, connected_at = CASE WHEN ?2 THEN ?1 ELSE connected_at END,
+                address = ?3, specs = COALESCE(NULLIF(?4, ''), specs)
+            WHERE key_hash = ?5
+        )SQL");
         update.bind(1, std::time(nullptr));
-        update.bind(2, token_hash(key));
+        update.bind(2, first ? 1 : 0);
+        update.bind(3, address);
+        update.bind(4, specs);
+        update.bind(5, token_hash(key));
         update.step();
         return sqlite3_changes(db()) == 1;
     }
@@ -485,7 +531,7 @@ struct App {
             if (path == "/api/device") {
                 if (const auto username = account(request))
                     return device_status(request, *username);
-                return fail(request, 401, "Sign in to view your device.");
+                return fail(request, 401, "Sign in to view your devices.");
             }
         } else if (method == EVHTTP_REQ_POST) {
             if (header(request, "Origin") != origin)
@@ -500,7 +546,7 @@ struct App {
                 return logout(request);
             if (path == "/api/device/key") {
                 if (const auto username = account(request))
-                    return replace_key(request, *username);
+                    return device_key(request, *username, read_json(request));
                 return fail(request, 401, "Sign in to create a device key.");
             }
         }
@@ -556,7 +602,9 @@ try {
         const auto& bind = config.get("device_bind");
         const auto port = parse_port(config.get("device_port"));
         devices = std::make_unique<DeviceListener>(loop.get(), bind, port, std::move(tls),
-            [&app](const std::string& key) { return app.device_checkin(key); });
+            [&app](const std::string& key, const std::string& address, bool first, std::string_view specs) {
+                return app.device_checkin(key, address, first, specs);
+            });
     } else {
         std::cout << "Device listener disabled. Set tls_cert and tls_key to enable it.\n";
     }

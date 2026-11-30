@@ -9,6 +9,7 @@
 #include <string_view>
 
 inline constexpr std::size_t device_key_size = 64;
+inline constexpr std::size_t device_frame_limit = 1024;
 inline constexpr std::string_view device_reply = "OK\n";
 inline constexpr int device_checkin_seconds = 15;
 
