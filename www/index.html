@@ -68,8 +68,10 @@
 
     <section id="dashboard" hidden>
       <aside class="device-sidebar" aria-labelledby="devices-heading">
-        <h1 id="devices-heading">Devices</h1>
-        <button id="add-device" class="secondary" type="button">Add device</button>
+        <div class="sidebar-heading">
+          <h1 id="devices-heading">Devices</h1>
+          <button id="add-device" class="link" type="button">Add device</button>
+        </div>
         <div id="device-list"></div>
         <template id="device-row">
           <div class="device-row">
@@ -94,11 +96,15 @@
             <h2 id="device-host"></h2>
             <button id="rename-device" type="button" class="link">Rename</button>
           </div>
-          <dl>
+          <h3 id="connection-heading">Connection</h3>
+          <dl aria-labelledby="connection-heading">
             <dt>Status</dt><dd id="device-status"></dd>
             <dt>Last connection</dt><dd id="device-connected"></dd>
             <dt>Last check-in</dt><dd id="device-last-seen"></dd>
             <dt>IP address</dt><dd id="device-address" class="mono"></dd>
+          </dl>
+          <h3 id="system-heading">System</h3>
+          <dl aria-labelledby="system-heading">
             <dt>Operating system</dt><dd id="device-system"></dd>
             <dt>Kernel</dt><dd id="device-kernel"></dd>
             <dt>Architecture</dt><dd id="device-architecture"></dd>
