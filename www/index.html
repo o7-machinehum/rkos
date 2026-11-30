@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>c2kit</title>
+  <link rel="stylesheet" href="/app.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <main class="wrap">
+    <img class="logo" src="/img/c2kit.png" alt="c2kit" width="742" height="413">
+    <p id="loading" role="status">Loading…</p>
+
+    <section id="login" class="auth" hidden>
+      <h1>Sign in</h1>
+      <form id="login-form" method="post">
+        <label>Username <input name="username" autocomplete="username" required></label>
+        <label>Password <input name="password" type="password" autocomplete="current-password" required></label>
+        <button>Sign in</button>
+      </form>
+      <p class="login-links">
+        <button id="show-recover" class="link" type="button">Forgot password?</button>
+        <span aria-hidden="true">-</span>
+        <button id="show-register" class="link" type="button">Create an account</button>
+        <span aria-hidden="true">-</span>
+        <button id="show-about" class="link" type="button">About c2kit</button>
+      </p>
+    </section>
+
+    <section id="about" class="auth" hidden>
+      <h1>About c2kit</h1>
+      <p>c2kit is an open-source tool for monitoring a Linux device. Connect your device to a c2kit server to see whether it’s online and when it last checked in.</p>
+      <p><button id="close-about" class="link" type="button">Back to sign in</button></p>
+    </section>
+
+    <section id="register" class="auth" hidden>
+      <h1>Create an account</h1>
+      <form id="register-form" method="post">
+        <label>Username <input name="username" autocomplete="username" maxlength="32" required></label>
+        <label>Password <input name="password" type="password" autocomplete="new-password" minlength="8" maxlength="128" required></label>
+        <button>Create an account</button>
+      </form>
+      <p><button id="show-login" class="link" type="button">Back to sign in</button></p>
+    </section>
+
+    <section id="recover" class="auth" hidden>
+      <h1>Reset your password</h1>
+      <form id="recover-form" method="post">
+        <label>Username <input name="username" autocomplete="username" required></label>
+        <label>Recovery key <input name="recovery_key" class="mono" autocomplete="off" spellcheck="false" required></label>
+        <label>New password <input name="password" type="password" autocomplete="new-password" minlength="8" maxlength="128" required></label>
+        <button>Reset password</button>
+      </form>
+      <p><button id="cancel-recover" class="link" type="button">Back to sign in</button></p>
+    </section>
+
+    <section id="recovery-key" class="auth" hidden>
+      <h1>Save your recovery key</h1>
+      <p>Keep this key somewhere safe. It’s shown once and can reset your password.</p>
+      <label for="recovery-key-value">Recovery key</label>
+      <div class="input-row">
+        <input id="recovery-key-value" class="mono" readonly spellcheck="false">
+        <button id="copy-recovery-key" class="secondary" type="button">Copy</button>
+      </div>
+      <p><button id="continue-recovery" type="button">Continue</button></p>
+    </section>
+
+    <section id="dashboard" hidden>
+      <h1>Your device</h1>
+      <div class="device">
+        <div class="device-heading">
+          <h2 id="device-host">No device connected</h2>
+          <span id="device-status"></span>
+        </div>
+        <p id="device-detail"></p>
+      </div>
+      <div class="setup">
+        <button id="device-key" class="secondary" type="button">Create device key</button>
+        <div id="enrollment" hidden>
+          <label for="enrollment-key">Device key</label>
+          <div class="input-row">
+            <input id="enrollment-key" class="mono" readonly spellcheck="false">
+            <button id="copy-key" class="secondary" type="button">Copy</button>
+          </div>
+          <p>Save this key as <code>device_key</code> in the device’s <code>/etc/c2kitc.conf</code> config file.</p>
+        </div>
+      </div>
+      <div id="account" hidden>
+        <span id="account-username"></span>
+        <button id="sign-out" type="button" class="secondary">Sign out</button>
+      </div>
+    </section>
+
+    <p id="message" role="status" hidden></p>
+  </main>
+</body>
+</html>
