@@ -1,0 +1,14 @@
+# A relative database path starts from the server's working directory.
+database = "c2kit.sqlite3"
+
+[web]
+port = 8080
+origin = "http://127.0.0.1:8080"
+root = "../www"
+
+# Omit this section to run the dashboard alone.
+[device]
+bind = "127.0.0.1"
+port = 8443
+tls_cert = "../device-tls.crt"
+tls_key = "../device-tls.key"

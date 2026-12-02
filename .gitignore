@@ -1,4 +1,4 @@
-/build/
+/target/
 *.sqlite3*
 /device-tls.crt
 /device-tls.key

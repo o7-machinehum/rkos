@@ -1,21 +1,36 @@
 # c2kit
 
-c2kit is a open source platform for deploying c2 (command/control) servers. It's also nativly integrated with Rootkit Labs hardware devices to provide fleet management.
+c2kit monitors Linux devices. Devices report their system information and check in over TLS. The dashboard shows when each enrolled device was last seen.
 
 
-## Getting Started - Test Enviornment
-I developed this using Arch linux, there's no reason why it shouldn't work on Debian, Ubuntu etc. Just install the correct dependencies.
+## Build on Linux
+
+Use a current stable Rust toolchain, a C linker, and `pkg-config`. On Arch Linux, install the development libraries and build the workspace.
 
 ```sh
-sudo pacman -S --needed base-devel cmake curl libevent libsodium nlohmann-json openssl sqlite
-cmake -S . -B build
-cmake --build build -j
+sudo pacman -S --needed base-devel rust openssl sqlite
+cargo build --release --locked --workspace
 ```
 
-``` sh
-./scripts/setup-test-tls.sh # Generate your TLS certs
-./build/c2kitd c2kitd/c2kitd.conf
+To build only the device client, run `cargo build --release --locked -p c2kitc`. The client build needs OpenSSL. SQLite is a dependency of the daemon package.
 
+## Local test environment
+
+```sh
+./scripts/setup-test-tls.sh
+./target/release/c2kitd c2kitd/c2kitd.toml
 ```
 
-## Getting Started - Deployment
+Open `http://127.0.0.1:8080`, create an account, and add a device. Set `device_key` in `c2kitc/c2kitc.toml` to the dashboard's enrollment key and run the client.
+
+```sh
+./target/release/c2kitc c2kitc/c2kitc.toml
+```
+
+## Configuration
+
+The daemon's TOML config has a `[web]` section for the dashboard and a `[device]` section for the TLS listener. Omit `[device]` to run the dashboard alone. The client config uses top-level settings.
+
+The binaries default to `/etc/c2kitd.toml` and `/etc/c2kitc.toml`. Existing `.conf` files still work when passed directly or installed at the previous `/etc` paths if the default TOML files are absent.
+
+Relative TLS and web asset paths resolve from the config file directory. A relative `database` path resolves from the daemon's working directory. Both config formats can use an existing SQLite database.
