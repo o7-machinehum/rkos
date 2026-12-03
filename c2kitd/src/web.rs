@@ -264,7 +264,18 @@ impl Dashboard {
                     ));
                 }
                 let id = data.get("id").map(device_id).transpose()?;
-                let (id, device_key) = store.issue_device_key(&username, id)?;
+                let (id, device_key) = if let Some(key) = data.get("device_key") {
+                    let (Some(id), Some(key)) = (id, key.as_str()) else {
+                        return Err(AppError::Rejected(
+                            StatusCode::BAD_REQUEST,
+                            "Provide a device ID and its key.",
+                        ));
+                    };
+                    store.verify_device_key(&username, id, key)?;
+                    (id, key.to_owned())
+                } else {
+                    store.issue_device_key(&username, id)?
+                };
                 let bundle = DeviceProvision {
                     server: provisioning.server.clone(),
                     port: provisioning.port,

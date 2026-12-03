@@ -437,6 +437,21 @@ impl Store {
         Ok(json!({ "id": id, "key": key }))
     }
 
+    pub fn verify_device_key(&self, username: &str, id: i64, key: &str) -> AppResult<()> {
+        let valid = self.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM devices WHERE username = ?1 AND id = ?2 AND key_hash = ?3)",
+            params![username, id, token_hash(key)],
+            |row| row.get::<_, bool>(0),
+        )?;
+        if !valid {
+            return Err(AppError::Rejected(
+                StatusCode::CONFLICT,
+                "The device key is no longer valid. Replace it and try again.",
+            ));
+        }
+        Ok(())
+    }
+
     pub fn issue_device_key(&self, username: &str, id: Option<i64>) -> AppResult<(i64, String)> {
         let key = random_token()?;
         let digest = token_hash(&key);

@@ -43,21 +43,36 @@ input, button { font: inherit; margin-bottom: 1rem; }
 <h1>Rookit Labs Software Update</h1>
 <nav><a href="/setup">Device setup</a> · <a href="/models">Models</a></nav>
 <form id="upload">
-  <label for="image">Select sdcard.img or sdcard.img.gz</label>
-  <input id="image" type="file" accept=".img,.gz" required>
+  <div id="local-image">
+    <label for="image">Select sdcard.img or sdcard.img.gz</label>
+    <input id="image" type="file" accept=".img,.gz" required>
+  </div>
+  <p id="dashboard-image" hidden></p>
   <button>Install update</button>
 </form>
 <p id="status" role="status"></p>
+<script src="/dashboard-link.js"></script>
 <script>
 const form = document.querySelector('#upload');
 const button = form.querySelector('button');
 const status = document.querySelector('#status');
+const file = document.querySelector('#image');
+let dashboardImage;
+const updated = connectDashboard('update', (image, origin) => {
+  if (!(image instanceof File) || !image.size || !/\.(img|gz)$/i.test(image.name)) return;
+  dashboardImage = image;
+  const message = document.querySelector('#dashboard-image');
+  message.textContent = `Install ${image.name} selected at ${origin}?`;
+  message.hidden = false;
+  document.querySelector('#local-image').hidden = true;
+  file.required = false;
+});
 form.addEventListener('submit', async (event) => {
   event.preventDefault();
   button.disabled = true;
   status.textContent = 'Uploading image…';
   try {
-    const image = document.querySelector('#image').files[0];
+    const image = dashboardImage ?? file.files[0];
     const gzip = image.name.toLowerCase().endsWith('.gz');
     const headers = {'Content-Type': gzip ? 'application/gzip' : 'application/octet-stream'};
     if (gzip) {
@@ -71,6 +86,7 @@ form.addEventListener('submit', async (event) => {
     });
     status.textContent = await response.text();
     button.disabled = response.ok;
+    if (response.ok && dashboardImage) updated();
   } catch {
     status.textContent = 'The upload connection closed.';
     button.disabled = false;
@@ -249,6 +265,13 @@ async fn handle(request: Request<Incoming>) -> Result<Response<Full<Bytes>>, Inf
                 StatusCode::OK,
                 "text/html; charset=utf-8",
                 include_str!("setup.html").into(),
+            ));
+        }
+        (&Method::GET, "/dashboard-link.js") => {
+            return Ok(response(
+                StatusCode::OK,
+                "text/javascript; charset=utf-8",
+                include_str!("dashboard-link.js").into(),
             ));
         }
         (&Method::GET, "/models") => {

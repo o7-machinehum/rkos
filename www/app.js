@@ -108,6 +108,34 @@ function renderSelection() {
   renderModels(device, jobMessage);
 }
 
+const deviceTabs = [...byId("device-tabs").querySelectorAll('[role="tab"]')];
+
+function selectDeviceTab(activeTab) {
+  for (const tab of deviceTabs) {
+    const active = tab === activeTab;
+    tab.setAttribute("aria-selected", String(active));
+    tab.tabIndex = active ? 0 : -1;
+    byId(tab.getAttribute("aria-controls")).hidden = !active;
+  }
+}
+
+for (const tab of deviceTabs) {
+  tab.addEventListener("click", () => selectDeviceTab(tab));
+  tab.addEventListener("keydown", (event) => {
+    let next;
+    switch (event.key) {
+      case "Home": next = deviceTabs[0]; break;
+      case "End": next = deviceTabs[1]; break;
+      case "ArrowLeft":
+      case "ArrowRight": next = deviceTabs.find((other) => other !== tab); break;
+      default: return;
+    }
+    event.preventDefault();
+    selectDeviceTab(next);
+    next.focus();
+  });
+}
+
 function renderModels(device, jobMessage) {
   const { vision } = device;
   modelForm.hidden = !vision;
@@ -283,23 +311,93 @@ onClick("sign-out", async () => {
   await request("/api/logout", {});
   show("login");
 });
-onClick("download-provision", async () => {
-  const { id, bundle } = await request("/api/provision", {});
-  const file = new Blob([JSON.stringify(bundle, null, 2)], { type: "application/json" });
-  const url = URL.createObjectURL(file);
-  const download = document.createElement("a");
-  download.href = url;
-  download.download = `c2kit-device-${id}.json`;
-  download.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-  notify("Setup file issued. Import it on the device setup page.");
+function handoffToDevice(path, action, load, prompt) {
+  const usbOrigin = "http://192.168.77.1:8080";
+  const url = new URL(path, usbOrigin);
+  url.hash = new URLSearchParams({ dashboard: location.origin });
+  const tab = window.open(url, "_blank");
+  if (!tab) throw new Error("Allow pop-ups for this dashboard and try again.");
+  notify("Connecting to the device over USB…");
+
+  return new Promise((resolve, reject) => {
+    let payload;
+    const connectionTimeout = setTimeout(() => {
+      finish(new Error("The device setup tab did not respond. Check the USB connection and firmware version."));
+    }, 15000);
+    const closeCheck = setInterval(() => {
+      if (tab.closed) finish(new Error("The device tab was closed."));
+    }, 500);
+
+    function finish(error) {
+      clearTimeout(connectionTimeout);
+      clearInterval(closeCheck);
+      window.removeEventListener("message", receive);
+      if (error) reject(error);
+      else resolve();
+    }
+
+    async function receive(event) {
+      if (event.origin !== usbOrigin || event.source !== tab) return;
+      if (event.data === `c2kit:${action}:ready`) {
+        clearTimeout(connectionTimeout);
+        try {
+          payload ??= load();
+          const data = await payload;
+          if (tab.closed) return;
+          tab.postMessage({ type: `c2kit:${action}:payload`, data }, usbOrigin);
+          notify(prompt);
+        } catch (error) {
+          finish(error);
+        }
+      } else if (payload && event.data === `c2kit:${action}:complete`) {
+        finish();
+      }
+    }
+
+    window.addEventListener("message", receive);
+  });
+}
+
+async function provisionOverUsb(payload) {
+  await handoffToDevice("/setup", "setup", async () => {
+    const { id, bundle } = await request("/api/provision", payload);
+    if (page === "dashboard" && selectedDevice === id) {
+      enrollmentDevice = id;
+      byId("enrollment-key").value = bundle.device_key;
+      renderSelection();
+    }
+    return bundle;
+  },
+    "Finish linking in the device tab.");
+  if (payload.id !== undefined && enrollmentDevice === payload.id) {
+    enrollmentDevice = undefined;
+    byId("enrollment-key").value = "";
+    renderSelection();
+  }
+  notify("Device linked. It will check in when it has internet access.");
+}
+
+onClick("link-usb-device", () => provisionOverUsb({}));
+onClick("provision-selected-device", () => {
+  const id = selectedDevice;
+  const device = devices.find((device) => device.id === id);
+  const key = !device.lastSeen && enrollmentDevice === id ? byId("enrollment-key").value : "";
+  if (!key && !window.confirm("Provisioning this device will replace its existing key. Continue?")) return;
+  return provisionOverUsb({ id, device_key: key || undefined });
+});
+onSubmit("usb-update-form", async ({ image }) => {
+  await handoffToDevice("/", "update", () => image, "Confirm the update in the device tab.");
+  notify("The device accepted the update and is rebooting.");
 });
 byId("device-list").addEventListener("click", async (event) => {
   const button = event.target.closest("button");
   if (!button) return;
   const id = Number(button.closest(".device-row").dataset.id);
   if (button.classList.contains("select-device")) {
-    if (selectedDevice !== id) modelDraftDevice = undefined;
+    if (selectedDevice !== id) {
+      modelDraftDevice = undefined;
+      selectDeviceTab(byId("cloud-tab"));
+    }
     selectedDevice = id;
     renderSelection();
     return;
@@ -323,18 +421,13 @@ onClick("rename-device", async () => {
   if (page === "dashboard") await refresh();
 });
 
-async function issueDeviceKey(payload) {
-  const data = await request("/api/device/key", payload);
+onClick("add-device", async () => {
+  const data = await request("/api/device/key", {});
   if (page !== "dashboard") return;
   selectedDevice = enrollmentDevice = data.id;
   byId("enrollment-key").value = data.key;
+  selectDeviceTab(byId("local-tab"));
   await refresh();
-}
-
-onClick("add-device", () => issueDeviceKey({}));
-onClick("replace-key", async () => {
-  if (!window.confirm("Replace this device’s key? The device will need the new key to reconnect.")) return;
-  await issueDeviceKey({ id: selectedDevice });
 });
 
 async function copy(input, label) {

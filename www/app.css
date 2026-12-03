@@ -116,7 +116,7 @@ main.signed-in {
 
 .sidebar-heading { display: flex; align-items: center; justify-content: space-between; gap: .5rem; }
 .sidebar-heading h1 { margin: 0; font-size: 1rem; }
-#add-device, #rename-device, #replace-key { font-size: .8125rem; }
+#add-device, #rename-device { font-size: .8125rem; }
 #device-list { display: grid; gap: .25rem; }
 
 .device-row {
@@ -154,6 +154,17 @@ main.signed-in {
 }
 .delete-device:is(:hover, :focus-visible) svg { opacity: 1; }
 .device-title { display: flex; align-items: baseline; justify-content: space-between; gap: 1rem; border-bottom: 2px solid var(--text); }
+
+#device-tabs { display: flex; gap: .75rem; margin-top: .75rem; border-bottom: 1px solid var(--line); }
+#device-tabs button {
+  padding-inline: .9rem;
+  color: var(--muted);
+  background: var(--panel);
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+}
+#device-tabs [aria-selected="true"] { color: var(--text); border-bottom-color: var(--accent); font-weight: 600; }
 
 #account {
   display: flex;

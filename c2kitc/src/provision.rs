@@ -22,6 +22,7 @@ pub const CONFIG: &str = "/config";
 pub struct Setup {
     pub bundle: DeviceProvision,
     pub current_password: String,
+    #[serde(default)]
     pub new_password: String,
 }
 
@@ -104,7 +105,7 @@ pub fn persistent_directory() -> Result<File> {
 pub fn install(setup: Setup) -> Result<()> {
     ensure!(
         valid_device_host(&setup.bundle.server) && valid_token(setup.bundle.device_key.as_bytes()),
-        "The setup file has an invalid server or device key."
+        "The setup data has an invalid server or device key."
     );
     ensure!(
         setup
@@ -112,17 +113,17 @@ pub fn install(setup: Setup) -> Result<()> {
             .firmware_repo
             .as_deref()
             .is_none_or(valid_firmware_repo),
-        "The setup file has an invalid firmware repository."
+        "The setup data has an invalid firmware repository."
     );
     if let Some(pem) = &setup.bundle.ca_pem {
         ensure!(
             pem.len() <= 24 * 1024
                 && X509::stack_from_pem(pem.as_bytes()).is_ok_and(|certs| !certs.is_empty()),
-            "The setup file has an invalid TLS certificate chain."
+            "The setup data has an invalid TLS certificate chain."
         );
     }
     ensure!(
-        setup.new_password.chars().take(8).count() == 8,
+        setup.new_password.is_empty() || setup.new_password.chars().take(8).count() == 8,
         "Use a root password of at least eight characters."
     );
 
@@ -143,15 +144,16 @@ pub fn install(setup: Setup) -> Result<()> {
         .split_once(':')
         .context("Invalid root password entry.")?;
     verify_password(&setup.current_password, previous)?;
-    let replacement = hash_password(&setup.new_password, None)?;
     let config_toml = setup.bundle.to_toml()?;
-    let next_shadow = contents.replacen(root, &format!("root:{replacement}:{rest}"), 1);
-
-    replace_file(
-        &config.join("root-password"),
-        format!("{replacement}\n").as_bytes(),
-    )?;
-    replace_file(shadow, next_shadow.as_bytes())?;
+    if !setup.new_password.is_empty() {
+        let replacement = hash_password(&setup.new_password, None)?;
+        let next_shadow = contents.replacen(root, &format!("root:{replacement}:{rest}"), 1);
+        replace_file(
+            &config.join("root-password"),
+            format!("{replacement}\n").as_bytes(),
+        )?;
+        replace_file(shadow, next_shadow.as_bytes())?;
+    }
     replace_file(&config.join("c2kitc.toml"), config_toml.as_bytes())?;
     CONFIG_CHANGED.notify_one();
     Ok(())
