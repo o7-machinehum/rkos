@@ -1,13 +1,25 @@
 "use strict";
 
 const byId = (id) => document.getElementById(id);
-const pages = ["login", "register", "about", "recover", "recovery-key", "dashboard"];
+const pages = ["login", "register", "about", "recover", "recovery-key", "dashboard", "provision"];
+const signedInPage = location.pathname === "/provision" ? "provision" : "dashboard";
 let page;
 let refreshId = 0;
 let devices = [];
 let selectedDevice;
 let enrollmentDevice;
 let recoveryNext;
+let modelDraftDevice;
+const cocoLabels = (
+  "person|bicycle|car|motorcycle|airplane|bus|train|truck|boat|traffic light|fire hydrant|stop sign|parking meter|bench|bird|cat|dog|horse|sheep|cow|" +
+  "elephant|bear|zebra|giraffe|backpack|umbrella|handbag|tie|suitcase|frisbee|skis|snowboard|sports ball|kite|baseball bat|baseball glove|" +
+  "skateboard|surfboard|tennis racket|bottle|wine glass|cup|fork|knife|spoon|bowl|banana|apple|sandwich|orange|broccoli|carrot|hot dog|pizza|donut|" +
+  "cake|chair|couch|potted plant|bed|dining table|toilet|tv|laptop|mouse|remote|keyboard|cell phone|microwave|oven|toaster|sink|refrigerator|" +
+  "book|clock|vase|scissors|teddy bear|hair drier|toothbrush"
+).split("|");
+const modelForm = byId("model-form");
+cocoLabels.forEach((label, id) => modelForm.elements.trigger.add(new Option(label, id)));
+modelForm.addEventListener("input", () => { modelDraftDevice = selectedDevice; });
 
 function notify(text = "", error = false) {
   const message = byId("message");
@@ -21,15 +33,15 @@ function show(next) {
   page = next;
   byId("loading").hidden = true;
   for (const name of pages) byId(name).hidden = name !== next;
-  const signedIn = next === "dashboard";
+  const signedIn = next === "dashboard" || next === "provision";
   const main = document.querySelector("main");
-  main.classList.toggle("signed-in", signedIn);
+  main.classList.toggle("signed-in", next === "dashboard");
   main.querySelector(".logo").hidden = signedIn;
-  (signedIn ? byId("device-pane") : main).append(byId("message"));
+  (next === "dashboard" ? byId("device-pane") : main).append(byId("message"));
   if (next !== "recovery-key") byId("recovery-key-value").value = "";
   if (!signedIn) {
     devices = [];
-    selectedDevice = enrollmentDevice = undefined;
+    selectedDevice = enrollmentDevice = modelDraftDevice = undefined;
     byId("device-list").replaceChildren();
     byId("enrollment-key").value = "";
   }
@@ -90,6 +102,42 @@ function renderSelection() {
     byId("device-" + field).textContent = typeof value === "string" && value ? value : "—";
   }
   byId("device-status").dataset.online = String(device.online);
+  const jobMessage = device.jobDetail || (device.jobState === "queued" ? "Waiting for the device to check in." : "");
+  byId("firmware-state").textContent = device.jobType === "firmware" ? jobMessage : "";
+  byId("queue-firmware").disabled = device.jobState === "queued";
+  renderModels(device, jobMessage);
+}
+
+function renderModels(device, jobMessage) {
+  const { vision } = device;
+  modelForm.hidden = !vision;
+  byId("queue-model").disabled = device.jobState === "queued";
+  byId("model-job").textContent = device.jobType === "vision" ? jobMessage : "";
+  const status = {
+    disabled: "Disabled",
+    waiting_for_camera: "Waiting for stereo capture",
+    detecting: "Detecting objects",
+    worker_failed: "Inference failed. See the device log.",
+  };
+  byId("model-status").textContent = vision
+    ? (device.online ? status[vision.status] : "Offline. Showing last report.")
+    : "No model support reported by this device.";
+  if (vision && modelDraftDevice !== device.id) {
+    modelForm.elements.enabled.checked = vision.settings.enabled;
+    modelForm.elements.model.value = vision.settings.model ?? "nano";
+    modelForm.elements.trigger.value = vision.settings.trigger_class ?? "";
+  }
+  const rows = (vision?.detections || []).map(item => {
+    const row = document.createElement("li");
+    row.textContent = `${cocoLabels[item.class_id]} · ${item.confidence / 10}%`;
+    return row;
+  });
+  byId("model-detections").replaceChildren(...rows);
+  byId("model-triggers").replaceChildren(...(device.triggers || []).map(event => {
+    const row = document.createElement("li");
+    row.textContent = `${dateText(event.received)} · ${cocoLabels[event.detection.class_id]} trigger`;
+    return row;
+  }));
 }
 
 function renderDevices(data) {
@@ -122,12 +170,12 @@ async function refresh() {
   try {
     const data = await request("/api/device");
     if (id !== refreshId) return;
-    if (page !== "dashboard") show("dashboard");
+    if (page !== signedInPage) show(signedInPage);
     renderDevices(data);
   } catch (error) {
     if (id !== refreshId) return;
     if (error.status === 401) {
-      const expired = page === "dashboard";
+      const expired = page === "dashboard" || page === "provision";
       show("login");
       if (expired) notify("Your session expired. Sign in again.");
     } else {
@@ -205,16 +253,53 @@ onSubmit("recover-form", async (data) => {
   byId("login-form").elements.username.value = data.username;
   showRecoveryKey(result.recoveryKey, "login");
 });
+onSubmit("firmware-form", async (data) => {
+  const id = selectedDevice;
+  await request("/api/device/firmware", { id, tag: data.tag.trim(), imageBytes: Number(data.imageBytes), sha256: data.sha256.trim() });
+  await refresh();
+  if (selectedDevice === id) notify("Firmware update queued.");
+});
+modelForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const id = selectedDevice;
+  const trigger = modelForm.elements.trigger.value;
+  const settings = {
+    enabled: modelForm.elements.enabled.checked,
+    model: modelForm.elements.model.value,
+    trigger_class: trigger === "" ? null : Number(trigger),
+  };
+  byId("queue-model").disabled = true;
+  try {
+    await request("/api/device/vision", { id, settings });
+    modelDraftDevice = undefined;
+    await refresh();
+  } catch (error) {
+    byId("queue-model").disabled = false;
+    notify(error.message, true);
+  }
+});
 
 onClick("sign-out", async () => {
   await request("/api/logout", {});
   show("login");
+});
+onClick("download-provision", async () => {
+  const { id, bundle } = await request("/api/provision", {});
+  const file = new Blob([JSON.stringify(bundle, null, 2)], { type: "application/json" });
+  const url = URL.createObjectURL(file);
+  const download = document.createElement("a");
+  download.href = url;
+  download.download = `c2kit-device-${id}.json`;
+  download.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  notify("Setup file issued. Import it on the device setup page.");
 });
 byId("device-list").addEventListener("click", async (event) => {
   const button = event.target.closest("button");
   if (!button) return;
   const id = Number(button.closest(".device-row").dataset.id);
   if (button.classList.contains("select-device")) {
+    if (selectedDevice !== id) modelDraftDevice = undefined;
     selectedDevice = id;
     renderSelection();
     return;

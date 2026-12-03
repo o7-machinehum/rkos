@@ -27,6 +27,9 @@ pub struct DeviceSettings {
     pub port: Option<NonZeroU16>,
     pub tls_cert: Option<PathBuf>,
     pub tls_key: Option<PathBuf>,
+    pub public_host: Option<String>,
+    pub provision_ca: Option<PathBuf>,
+    pub firmware_repo: Option<String>,
 }
 
 impl Settings {
@@ -34,6 +37,9 @@ impl Settings {
         let mut device = DeviceSettings {
             tls_cert: config.optional("tls_cert").map(PathBuf::from),
             tls_key: config.optional("tls_key").map(PathBuf::from),
+            public_host: config.optional("device_public_host").map(str::to_owned),
+            provision_ca: config.optional("provision_ca").map(PathBuf::from),
+            firmware_repo: config.optional("firmware_repo").map(str::to_owned),
             ..DeviceSettings::default()
         };
         if device.tls_cert.is_some() && device.tls_key.is_some() {

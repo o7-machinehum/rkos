@@ -85,6 +85,7 @@
         </template>
         <div id="account">
           <span id="account-username"></span>
+          <a href="/provision">Provision device</a>
           <button id="sign-out" class="link" type="button">Sign out</button>
         </div>
       </aside>
@@ -120,8 +121,38 @@
             </div>
             <p>Save this key as <code>device_key</code> in the device’s <code>/etc/c2kitc.toml</code> config file.</p>
           </div>
+          <details>
+            <summary>Firmware update</summary>
+            <form id="firmware-form">
+              <label>GitHub release tag <input name="tag" required maxlength="100"></label>
+              <label>Uncompressed image bytes <input name="imageBytes" type="number" min="512" step="512" required></label>
+              <label>Uncompressed image SHA-256 <input name="sha256" class="mono" pattern="[0-9a-f]{64}" required></label>
+              <button id="queue-firmware" type="submit">Queue update</button>
+            </form>
+            <p id="firmware-state" role="status"></p>
+          </details>
+          <details id="models-panel">
+            <summary>Models</summary>
+            <p id="model-status"></p>
+            <form id="model-form" hidden>
+              <label><input name="enabled" type="checkbox"> Run YOLOv5 object detection</label>
+              <label>Model <select name="model"><option value="nano">Nano · faster</option><option value="detail">Detail · 640-pixel input</option></select></label>
+              <label>Trigger class <select name="trigger"><option value="">None</option></select></label>
+              <button id="queue-model" type="submit">Save model settings</button>
+            </form>
+            <p id="model-job" role="status"></p>
+            <ul id="model-detections"></ul>
+            <ul id="model-triggers" aria-label="Recent detection triggers"></ul>
+          </details>
         </section>
       </div>
+    </section>
+
+    <section id="provision" hidden>
+      <h1>Provision a device</h1>
+      <p>Download a setup file with the device key and TLS settings. Connect the device over USB, open its setup page, and import the file. Set the device’s root password on that page.</p>
+      <p><button id="download-provision" type="button">Download setup file</button></p>
+      <p><a href="http://192.168.77.1:8080/setup" target="_blank" rel="noopener">Open device setup</a> · <a href="/">Back to devices</a></p>
     </section>
 
     <p id="message" role="status" hidden></p>

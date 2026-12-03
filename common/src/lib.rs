@@ -1,15 +1,216 @@
 use anyhow::{Context, Result, bail};
-use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
     collections::HashMap, fs, io::ErrorKind, num::NonZeroU16, path::Path, path::PathBuf,
     time::Duration,
 };
 
 pub const DEVICE_KEY_SIZE: usize = 64;
-pub const DEVICE_FRAME_LIMIT: usize = 1024;
+pub const DEVICE_FRAME_LIMIT: usize = 8192;
 pub const DEVICE_REPLY: &[u8] = b"OK\n";
 pub const CHECKIN_INTERVAL: Duration = Duration::from_secs(15);
 pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+pub const DEVICE_PROTOCOL: u8 = 2;
+pub const VISION_TRIGGER_LIMIT: usize = 24;
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct CheckIn {
+    pub protocol: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub specs: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<JobResult>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vision: Option<VisionReport>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct CheckInReply {
+    pub job: Option<DeviceJob>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeviceJob {
+    pub id: i64,
+    pub action: DeviceAction,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum DeviceAction {
+    Firmware {
+        tag: String,
+        image_bytes: u64,
+        sha256: String,
+    },
+    Vision {
+        settings: VisionSettings,
+    },
+}
+
+#[derive(Clone, Copy, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct VisionSettings {
+    pub enabled: bool,
+    pub trigger_class: Option<u8>,
+    #[serde(default)]
+    pub model: VisionModel,
+}
+
+#[derive(Clone, Copy, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VisionModel {
+    #[default]
+    Nano,
+    Detail,
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Detection {
+    pub class_id: u8,
+    pub confidence: u16,
+    /// Left, top, right, bottom, scaled from 0 to 1000.
+    pub bounds: [u16; 4],
+}
+
+impl Detection {
+    pub fn valid(&self) -> bool {
+        let [left, top, right, bottom] = self.bounds;
+        self.class_id < 80
+            && (250..=1000).contains(&self.confidence)
+            && left < right
+            && right <= 1000
+            && top < bottom
+            && bottom <= 1000
+    }
+}
+
+#[derive(Clone, Copy, Default, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VisionStatus {
+    #[default]
+    Disabled,
+    WaitingForCamera,
+    Detecting,
+    WorkerFailed,
+}
+
+#[derive(Clone, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct VisionReport {
+    pub settings: VisionSettings,
+    pub status: VisionStatus,
+    pub detections: Vec<Detection>,
+    pub trigger_count: u64,
+    pub latest_trigger: Option<Detection>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub triggers: Vec<DetectionTrigger>,
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct DetectionTrigger {
+    pub sequence: u32,
+    pub detection: Detection,
+}
+
+impl VisionReport {
+    pub fn valid(&self) -> bool {
+        self.settings.trigger_class.is_none_or(|class| class < 80)
+            && self.detections.len() <= 16
+            && self.detections.iter().all(Detection::valid)
+            && self.latest_trigger.as_ref().is_none_or(Detection::valid)
+            && self
+                .session
+                .as_ref()
+                .is_none_or(|id| valid_token(id.as_bytes()))
+            && self.triggers.len() <= VISION_TRIGGER_LIMIT
+            && (self.triggers.is_empty() || self.session.is_some())
+            && self.triggers.iter().all(|event| {
+                event.sequence != 0
+                    && u64::from(event.sequence) <= self.trigger_count
+                    && event.detection.valid()
+            })
+    }
+}
+
+#[derive(Deserialize, Serialize, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct JobResult {
+    pub id: i64,
+    pub success: bool,
+    pub detail: String,
+}
+
+pub fn valid_release(tag: &str, bytes: u64, digest: &str) -> bool {
+    !tag.is_empty()
+        && tag.len() <= 100
+        && tag != "."
+        && tag != ".."
+        && tag
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+        && (512..=560 * 1024 * 1024).contains(&bytes)
+        && bytes.is_multiple_of(512)
+        && valid_token(digest.as_bytes())
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeviceProvision {
+    pub server: String,
+    pub port: NonZeroU16,
+    pub device_key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ca_pem: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub firmware_repo: Option<String>,
+}
+
+impl DeviceProvision {
+    pub fn to_toml(&self) -> Result<String> {
+        Ok(toml::to_string(self)?)
+    }
+}
+
+pub fn valid_device_host(host: &str) -> bool {
+    !host.is_empty()
+        && host.len() <= 253
+        && host.split('.').all(|label| {
+            label.len() <= 63
+                && label
+                    .as_bytes()
+                    .first()
+                    .is_some_and(u8::is_ascii_alphanumeric)
+                && label
+                    .as_bytes()
+                    .last()
+                    .is_some_and(u8::is_ascii_alphanumeric)
+                && label
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+        })
+}
+
+pub fn valid_firmware_repo(repo: &str) -> bool {
+    let valid_part = |part: &str| {
+        !part.is_empty()
+            && part != "."
+            && part != ".."
+            && part.len() <= 100
+            && part
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+    };
+    repo.split_once('/')
+        .is_some_and(|(owner, name)| valid_part(owner) && valid_part(name))
+}
 
 pub fn valid_token(token: &[u8]) -> bool {
     token.len() == DEVICE_KEY_SIZE

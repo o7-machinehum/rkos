@@ -5,7 +5,8 @@ use crate::{
 };
 use anyhow::{Context, Result, bail, ensure};
 use c2kit_common::{
-    CHECKIN_INTERVAL, DEVICE_FRAME_LIMIT, DEVICE_REPLY, HANDSHAKE_TIMEOUT, valid_token,
+    CHECKIN_INTERVAL, CheckIn, CheckInReply, DEVICE_FRAME_LIMIT, DEVICE_PROTOCOL, DEVICE_REPLY,
+    HANDSHAKE_TIMEOUT, valid_token,
 };
 use openssl::{
     asn1::Asn1Time,
@@ -135,14 +136,12 @@ async fn monitor(
             return Ok(());
         };
 
-        // Earlier clients send just the key and a newline.
-        let (key, specs) = match frame.split_once(' ') {
-            Some((key, specs))
-                if serde_json::from_str::<Value>(specs).is_ok_and(|value| value.is_object()) =>
-            {
-                (key, Some(specs.to_owned()))
-            }
-            Some(_) => return Ok(()),
+        // Earlier clients send a bare key or a key followed by system specs.
+        let (key, data) = match frame.split_once(' ') {
+            Some((key, data)) => match serde_json::from_str::<Value>(data) {
+                Ok(value) if value.is_object() => (key, Some(value)),
+                _ => return Ok(()),
+            },
             None => (frame, None),
         };
         if !valid_token(key.as_bytes())
@@ -152,22 +151,53 @@ async fn monitor(
         {
             return Ok(());
         }
+        let (specs, report, vision, modern) = match data {
+            Some(value) if value.get("protocol").is_some() => {
+                let Ok(checkin) = serde_json::from_value::<CheckIn>(value) else {
+                    return Ok(());
+                };
+                if checkin.protocol != DEVICE_PROTOCOL
+                    || checkin.specs.as_ref().is_some_and(|s| !s.is_object())
+                    || checkin
+                        .vision
+                        .as_ref()
+                        .is_some_and(|vision| !vision.valid())
+                {
+                    return Ok(());
+                }
+                (checkin.specs, checkin.result, checkin.vision, true)
+            }
+            data => (data, None, None, false),
+        };
+        let specs = specs.map(|value| value.to_string());
         let key = key.to_owned();
         let first = registered.is_none();
-        let accepted = with_store(store.clone(), {
+        let reply = with_store(store.clone(), {
             let address = address.clone();
             let key = key.clone();
-            move |store| store.check_in(&key, &address, first, specs.as_deref())
+            move |store| {
+                if !store.check_in(&key, &address, first, specs.as_deref())? {
+                    return Ok(None);
+                }
+                if !modern {
+                    return Ok(Some(DEVICE_REPLY.to_vec()));
+                }
+                let job = store.device_job(&key, report, vision)?;
+                let mut message =
+                    serde_json::to_vec(&CheckInReply { job }).context("Encode device reply.")?;
+                message.push(b'\n');
+                Ok(Some(message))
+            }
         })
         .await?;
-        if !accepted {
+        let Some(reply) = reply else {
             return Ok(());
-        }
+        };
         registered = Some(key);
         next_checkin = now + Duration::from_secs(5);
         deadline = CHECKIN_INTERVAL * 3;
         if !matches!(
-            timeout(deadline, stream.write_all(DEVICE_REPLY)).await,
+            timeout(deadline, stream.write_all(&reply)).await,
             Ok(Ok(()))
         ) {
             return Ok(());

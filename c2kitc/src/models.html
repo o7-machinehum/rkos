@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Device Models</title>
+<style>
+body { font: 1rem system-ui, sans-serif; max-width: 36rem; margin: 4rem auto; padding: 0 1rem; }
+input, select, button { font: inherit; }
+form { display: grid; gap: 1rem; justify-items: start; }
+form[hidden] { display: none; }
+</style>
+<nav><a href="/">Software update</a> · <a href="/setup">Device setup</a> · <a href="http://192.168.77.1/">Camera</a></nav>
+<h1>Models</h1>
+<form hidden>
+  <label><input name="enabled" type="checkbox"> Run YOLOv5 object detection</label>
+  <label>Model <select name="model"><option value="nano">Nano · faster</option><option value="detail">Detail · 640-pixel input</option></select></label>
+  <label>Trigger class <select name="trigger"><option value="">None</option></select></label>
+  <button>Save</button>
+</form>
+<p id="notice" role="status"></p>
+<p id="state"></p>
+<ul id="detections"></ul>
+<p id="triggers"></p>
+<script>
+const form = document.querySelector('form');
+const notice = document.querySelector('#notice');
+const state = document.querySelector('#state');
+const select = form.elements.trigger;
+const statuses = {
+  disabled: 'Disabled',
+  waiting_for_camera: 'Waiting for stereo capture',
+  detecting: 'Detecting objects',
+  worker_failed: 'Inference failed. See the device log.',
+};
+let dirty = false;
+form.addEventListener('input', () => { dirty = true; });
+form.addEventListener('submit', async event => {
+  event.preventDefault();
+  const button = form.querySelector('button');
+  button.disabled = true;
+  try {
+    const reply = await fetch('/models/settings', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({enabled: form.elements.enabled.checked,
+                            model: form.elements.model.value,
+                            trigger_class: select.value === '' ? null : Number(select.value)}),
+    });
+    notice.textContent = await reply.text();
+    if (reply.ok) dirty = false;
+  } catch {
+    notice.textContent = 'Could not reach the device.';
+  } finally {
+    button.disabled = false;
+  }
+});
+async function refresh() {
+  try {
+    const response = await fetch('/models/status', {cache: 'no-store'});
+    if (!response.ok) throw Error();
+    const {report, labels} = await response.json();
+    if (!report) {
+      state.textContent = 'YOLOv5 is unavailable on this device.';
+      return;
+    }
+    form.hidden = false;
+    if (select.options.length === 1) {
+      labels.forEach((label, id) => select.add(new Option(label, id)));
+    }
+    if (!dirty) {
+      form.elements.enabled.checked = report.settings.enabled;
+      form.elements.model.value = report.settings.model ?? 'nano';
+      select.value = report.settings.trigger_class ?? '';
+    }
+    state.textContent = statuses[report.status];
+    document.querySelector('#detections').replaceChildren(...report.detections.map(item => {
+      const row = document.createElement('li');
+      row.textContent = `${labels[item.class_id] ?? item.class_id} · ${item.confidence / 10}%`;
+      return row;
+    }));
+    const trigger = report.latest_trigger;
+    document.querySelector('#triggers').textContent = trigger
+      ? `${report.trigger_count} trigger(s) since service start. Last: ${labels[trigger.class_id] ?? trigger.class_id}.`
+      : '';
+  } catch {
+    state.textContent = 'Could not reach the device.';
+  } finally {
+    setTimeout(refresh, 1000);
+  }
+}
+refresh();
+</script>
+</html>

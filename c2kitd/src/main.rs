@@ -63,6 +63,12 @@ async fn run(path: &Path) -> Result<()> {
     println!("Listening on {address} | Dashboard: {origin}");
 
     let dashboard = web::Dashboard {
+        provisioning: devices
+            .as_ref()
+            .map(|_| {
+                web::Provisioning::from_settings(&config.device, &directory, &origin).map(Arc::new)
+            })
+            .transpose()?,
         origin,
         root,
         store: store.clone(),

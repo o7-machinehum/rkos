@@ -1,9 +1,13 @@
 use crate::{
     AppError, AppResult,
+    config::DeviceSettings,
     store::{SESSION_AGE, SharedStore, Store, with_store},
 };
-use anyhow::{Context, Result, bail};
-use c2kit_common::parse_port;
+use anyhow::{Context, Result, bail, ensure};
+use c2kit_common::{
+    DeviceAction, DeviceProvision, VisionSettings, parse_port, valid_device_host,
+    valid_firmware_repo, valid_release,
+};
 use http_body_util::{BodyExt, Full, LengthLimitError, Limited};
 use hyper::{
     HeaderMap, Method, Request, Response, StatusCode,
@@ -13,8 +17,15 @@ use hyper::{
     service::service_fn,
 };
 use hyper_util::rt::{TokioIo, TokioTimer};
+use openssl::x509::X509;
 use serde_json::{Value, json};
-use std::{convert::Infallible, path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    convert::Infallible,
+    num::NonZeroU16,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 use tokio::{fs, net::TcpListener, time::timeout};
 
 const HTTP_LIMIT: usize = 8192;
@@ -61,6 +72,66 @@ pub struct Dashboard {
     pub origin: String,
     pub root: PathBuf,
     pub store: SharedStore,
+    pub provisioning: Option<Arc<Provisioning>>,
+}
+
+pub struct Provisioning {
+    server: String,
+    port: NonZeroU16,
+    ca_pem: Option<String>,
+    firmware_repo: Option<String>,
+}
+
+impl Provisioning {
+    pub fn from_settings(config: &DeviceSettings, directory: &Path, origin: &str) -> Result<Self> {
+        let dashboard_host = origin
+            .split_once("://")
+            .unwrap()
+            .1
+            .split(':')
+            .next()
+            .unwrap();
+        let server = config.public_host.as_deref().unwrap_or(dashboard_host);
+        ensure!(
+            valid_device_host(server),
+            "Set device.public_host to the public DNS name or IPv4 address."
+        );
+        let certificate = config
+            .tls_cert
+            .as_ref()
+            .context("Missing device TLS certificate.")?;
+        let ca_pem = if let Some(path) = &config.provision_ca {
+            Some(std::fs::read_to_string(directory.join(path)).context("Read provisioning CA.")?)
+        } else {
+            let pem = std::fs::read(directory.join(certificate))?;
+            let cert = X509::from_pem(&pem)?;
+            let key = cert.public_key()?;
+            if cert.subject_name().to_der()? == cert.issuer_name().to_der()? && cert.verify(&key)? {
+                Some(String::from_utf8(cert.to_pem()?)?)
+            } else {
+                None
+            }
+        };
+        if let Some(pem) = &ca_pem {
+            ensure!(
+                pem.len() <= 24 * 1024 && !X509::stack_from_pem(pem.as_bytes())?.is_empty(),
+                "Provisioning CA must be a PEM certificate or chain of at most 24 KiB."
+            );
+        }
+        ensure!(
+            config
+                .firmware_repo
+                .as_deref()
+                .is_none_or(valid_firmware_repo),
+            "Set device.firmware_repo to a GitHub owner/repository."
+        );
+        Ok(Self {
+            server: server.to_owned(),
+            port: config.port.context("Missing device TLS port.")?,
+            ca_pem,
+            firmware_repo: config.firmware_repo.clone(),
+        })
+    }
 }
 
 pub async fn serve(listener: TcpListener, app: Dashboard) -> Result<()> {
@@ -137,7 +208,9 @@ impl Dashboard {
         let token = session_token(&parts.headers).to_owned();
         if parts.method == Method::GET {
             match path.as_str() {
-                "/" => return self.asset("index.html", "text/html; charset=utf-8").await,
+                "/" | "/provision" => {
+                    return self.asset("index.html", "text/html; charset=utf-8").await;
+                }
                 "/app.css" => return self.asset("app.css", "text/css; charset=utf-8").await,
                 "/app.js" => return self.asset("app.js", "text/javascript; charset=utf-8").await,
                 "/img/c2kit.png" => return self.asset("img/c2kit.png", "image/png").await,
@@ -176,6 +249,77 @@ impl Dashboard {
             Value::Null
         };
         let secure = self.origin.starts_with("https://");
+        if path == "/api/provision" {
+            let provisioning = self.provisioning.clone();
+            return with_store(self.store.clone(), move |store| {
+                let username = store.account(&token, "Sign in to provision a device.")?;
+                let provisioning = provisioning.ok_or(AppError::Rejected(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "The device TLS listener is disabled.",
+                ))?;
+                if !data.is_object() {
+                    return Err(AppError::Rejected(
+                        StatusCode::BAD_REQUEST,
+                        "Expected device setup data.",
+                    ));
+                }
+                let id = data.get("id").map(device_id).transpose()?;
+                let (id, device_key) = store.issue_device_key(&username, id)?;
+                let bundle = DeviceProvision {
+                    server: provisioning.server.clone(),
+                    port: provisioning.port,
+                    device_key,
+                    ca_pem: provisioning.ca_pem.clone(),
+                    firmware_repo: provisioning.firmware_repo.clone(),
+                };
+                Ok(json_reply(
+                    StatusCode::OK,
+                    json!({"id": id, "bundle": bundle}),
+                ))
+            })
+            .await;
+        }
+        if path == "/api/device/firmware" {
+            let configured = self
+                .provisioning
+                .as_ref()
+                .is_some_and(|p| p.firmware_repo.is_some());
+            return with_store(self.store.clone(), move |store| {
+                let username = store.account(&token, "Sign in to manage firmware.")?;
+                if !configured {
+                    return Err(AppError::Rejected(StatusCode::SERVICE_UNAVAILABLE, "Configure the GitHub firmware repository on c2kitd first."));
+                }
+                let id = device_id(&data["id"])?;
+                let tag = field(&data, "tag");
+                let sha256 = field(&data, "sha256");
+                let image_bytes = data["imageBytes"].as_u64().unwrap_or_default();
+                if !valid_release(tag, image_bytes, sha256) {
+                    return Err(AppError::Rejected(StatusCode::BAD_REQUEST, "Enter a release tag, the uncompressed image length, and its lowercase SHA-256."));
+                }
+                store.queue_job(&username, id, &DeviceAction::Firmware {
+                    tag: tag.to_owned(), image_bytes, sha256: sha256.to_owned(),
+                })?;
+                Ok(no_content())
+            }).await;
+        }
+        if path == "/api/device/vision" {
+            return with_store(self.store.clone(), move |store| {
+                let username = store.account(&token, "Sign in to manage models.")?;
+                let id = device_id(&data["id"])?;
+                let settings: VisionSettings = serde_json::from_value(data["settings"].clone())
+                    .ok()
+                    .filter(|settings: &VisionSettings| {
+                        settings.trigger_class.is_none_or(|class| class < 80)
+                    })
+                    .ok_or(AppError::Rejected(
+                        StatusCode::BAD_REQUEST,
+                        "Invalid model settings.",
+                    ))?;
+                store.queue_job(&username, id, &DeviceAction::Vision { settings })?;
+                Ok(no_content())
+            })
+            .await;
+        }
         with_store(self.store.clone(), move |store| {
             post(store, &path, &data, &token, secure)
         })

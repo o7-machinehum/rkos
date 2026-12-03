@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Device setup</title>
+<style>
+body { font: 1rem system-ui, sans-serif; max-width: 36rem; margin: 4rem auto; padding: 0 1rem; }
+label, input { display: block; margin: .25rem 0 .75rem; }
+</style>
+<h1>Device setup</h1>
+<p>Sign in to your c2kit dashboard, download a device setup file, then import it here over USB. The root password is set on this device.</p>
+<form id="setup">
+  <label for="bundle">Device setup file</label>
+  <input id="bundle" type="file" accept=".json,application/json" required>
+  <label for="current">Current root password</label>
+  <input id="current" type="password" autocomplete="current-password" maxlength="128">
+  <label for="password">New root password</label>
+  <input id="password" type="password" autocomplete="new-password" minlength="8" maxlength="128" required>
+  <button>Link device</button>
+</form>
+<p id="status" role="status"></p>
+<nav><a href="/">Firmware update</a> · <a href="/models">Models</a></nav>
+<script>
+const form = document.querySelector('#setup');
+const status = document.querySelector('#status');
+const button = form.querySelector('button');
+form.addEventListener('submit', async event => {
+  event.preventDefault();
+  button.disabled = true;
+  status.textContent = '';
+  try {
+    const file = document.querySelector('#bundle').files[0];
+    if (file.size > 28 * 1024) throw new Error('The setup file is too large.');
+    const response = await fetch('/setup', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        bundle: JSON.parse(await file.text()),
+        current_password: document.querySelector('#current').value,
+        new_password: document.querySelector('#password').value,
+      }),
+    });
+    status.textContent = await response.text();
+    if (response.ok) form.reset();
+  } catch (error) {
+    status.textContent = error.message;
+  } finally {
+    button.disabled = false;
+  }
+});
+</script>
+</html>

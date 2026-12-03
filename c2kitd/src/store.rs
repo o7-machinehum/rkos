@@ -3,7 +3,9 @@ use anyhow::{Context, Result};
 use argon2::{
     Argon2, Params, PasswordHash, PasswordHasher, PasswordVerifier, password_hash::SaltString,
 };
-use c2kit_common::{CHECKIN_INTERVAL, valid_token};
+use c2kit_common::{
+    CHECKIN_INTERVAL, DeviceAction, DeviceJob, JobResult, VisionReport, valid_token,
+};
 use hyper::StatusCode;
 use openssl::{rand::rand_bytes, sha::sha256};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
@@ -163,6 +165,27 @@ impl Store {
                 connected_at INTEGER,
                 address TEXT,
                 specs TEXT
+            );
+            CREATE TABLE IF NOT EXISTS device_jobs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                device_id INTEGER NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+                action TEXT NOT NULL,
+                state TEXT NOT NULL DEFAULT 'queued',
+                detail TEXT NOT NULL DEFAULT ''
+            );
+            CREATE INDEX IF NOT EXISTS device_jobs_device ON device_jobs(device_id, id);
+            CREATE TABLE IF NOT EXISTS device_vision (
+                device_id INTEGER PRIMARY KEY REFERENCES devices(id) ON DELETE CASCADE,
+                report TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS device_triggers (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                device_id INTEGER NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+                session TEXT NOT NULL,
+                sequence INTEGER NOT NULL,
+                payload TEXT NOT NULL,
+                received INTEGER NOT NULL,
+                UNIQUE(device_id, session, sequence)
             );
         ",
         )?;
@@ -362,9 +385,20 @@ impl Store {
     }
 
     pub fn devices(&self, username: &str) -> AppResult<Value> {
-        let mut query = self.db.prepare("
-            SELECT id, last_seen, connected_at, address, specs, name FROM devices WHERE username = ?1 ORDER BY id
-        ")?;
+        let mut query = self.db.prepare(
+            "
+            SELECT d.id, d.last_seen, d.connected_at, d.address, d.specs, d.name,
+                   j.state, j.detail, j.action, v.report,
+                   (SELECT json_group_array(json_object('received', recent.received,
+                                              'detection', json(recent.payload)))
+                    FROM (SELECT received, payload FROM device_triggers
+                          WHERE device_id = d.id ORDER BY id DESC LIMIT 8) AS recent)
+            FROM devices d LEFT JOIN device_jobs j ON j.id = (
+                SELECT max(id) FROM device_jobs WHERE device_id = d.id
+            ) LEFT JOIN device_vision v ON v.device_id = d.id
+            WHERE d.username = ?1 ORDER BY d.id
+        ",
+        )?;
         let cutoff = unix_time() - (CHECKIN_INTERVAL * 3).as_secs() as i64;
         let devices = query
             .query_map([username], |row| {
@@ -372,6 +406,13 @@ impl Store {
                 let specs = row
                     .get::<_, Option<String>>(4)?
                     .and_then(|text| serde_json::from_str::<Value>(&text).ok());
+                let action = row
+                    .get::<_, Option<String>>(8)?
+                    .and_then(|text| serde_json::from_str::<Value>(&text).ok());
+                let vision = row
+                    .get::<_, Option<String>>(9)?
+                    .and_then(|text| serde_json::from_str::<VisionReport>(&text).ok());
+                let triggers = row.get::<_, String>(10)?;
                 Ok(json!({
                     "id": row.get::<_, i64>(0)?,
                     "name": row.get::<_, String>(5)?,
@@ -380,6 +421,11 @@ impl Store {
                     "address": row.get::<_, Option<String>>(3)?.unwrap_or_default(),
                     "online": last_seen > cutoff,
                     "specs": specs.filter(Value::is_object).unwrap_or_else(|| json!({})),
+                    "jobState": row.get::<_, Option<String>>(6)?,
+                    "jobDetail": row.get::<_, Option<String>>(7)?,
+                    "jobType": action.as_ref().and_then(|value| value["type"].as_str()),
+                    "vision": vision,
+                    "triggers": serde_json::from_str::<Value>(&triggers).unwrap_or_default(),
                 }))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -387,6 +433,11 @@ impl Store {
     }
 
     pub fn device_key(&self, username: &str, id: Option<i64>) -> AppResult<Value> {
+        let (id, key) = self.issue_device_key(username, id)?;
+        Ok(json!({ "id": id, "key": key }))
+    }
+
+    pub fn issue_device_key(&self, username: &str, id: Option<i64>) -> AppResult<(i64, String)> {
         let key = random_token()?;
         let digest = token_hash(&key);
         let id = if let Some(id) = id {
@@ -403,7 +454,7 @@ impl Store {
             )?;
             self.db.last_insert_rowid()
         };
-        Ok(json!({ "id": id, "key": key }))
+        Ok((id, key))
     }
 
     pub fn rename_device(&self, username: &str, id: i64, name: &str) -> AppResult<()> {
@@ -418,6 +469,111 @@ impl Store {
             "DELETE FROM devices WHERE username = ?1 AND id = ?2",
             params![username, id],
         )?)
+    }
+
+    pub fn queue_job(&self, username: &str, id: i64, action: &DeviceAction) -> AppResult<()> {
+        let owned = self.db.query_row(
+            "SELECT EXISTS (
+            SELECT 1 FROM devices WHERE username = ?1 AND id = ?2
+        )",
+            params![username, id],
+            |row| row.get::<_, bool>(0),
+        )?;
+        require_device(usize::from(owned))?;
+        let action = serde_json::to_string(action).context("Encode device action.")?;
+        let rows = self.db.execute(
+            "INSERT INTO device_jobs (device_id, action)
+            SELECT ?1, ?2 WHERE NOT EXISTS (
+                SELECT 1 FROM device_jobs WHERE device_id = ?1 AND state = 'queued'
+            )",
+            params![id, action],
+        )?;
+        if rows == 0 {
+            return Err(AppError::Rejected(
+                StatusCode::CONFLICT,
+                "This device already has work queued.",
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn device_job(
+        &self,
+        key: &str,
+        report: Option<JobResult>,
+        vision: Option<VisionReport>,
+    ) -> AppResult<Option<DeviceJob>> {
+        let device_id = self
+            .db
+            .query_row(
+                "SELECT id FROM devices WHERE key_hash = ?1",
+                [token_hash(key)],
+                |row| row.get::<_, i64>(0),
+            )
+            .optional()?;
+        let Some(device_id) = device_id else {
+            return Ok(None);
+        };
+        if let Some(mut vision) = vision {
+            if let Some(session) = vision.session.take() {
+                let mut count = 0;
+                for event in vision.triggers.drain(..) {
+                    let payload = serde_json::to_string(&event.detection)
+                        .context("Encode detection trigger.")?;
+                    count += self.db.execute(
+                        "INSERT INTO device_triggers (device_id, session, sequence, payload, received)
+                        VALUES (?1, ?2, ?3, ?4, ?5)
+                        ON CONFLICT(device_id, session, sequence) DO NOTHING",
+                        params![device_id, session, event.sequence, payload, unix_time()],
+                    )?;
+                }
+                if count != 0 {
+                    self.db.execute(
+                        "DELETE FROM device_triggers WHERE device_id = ?1 AND id IN (
+                            SELECT id FROM device_triggers WHERE device_id = ?1
+                            ORDER BY id DESC LIMIT -1 OFFSET 32
+                        )",
+                        [device_id],
+                    )?;
+                }
+            }
+            let encoded = serde_json::to_string(&vision).context("Encode model report.")?;
+            self.db.execute(
+                "INSERT INTO device_vision (device_id, report) VALUES (?1, ?2)
+                ON CONFLICT(device_id) DO UPDATE SET report = excluded.report
+                WHERE report <> excluded.report",
+                params![device_id, encoded],
+            )?;
+        }
+        if let Some(report) = report {
+            let state = if report.success { "complete" } else { "failed" };
+            self.db.execute(
+                "UPDATE device_jobs SET state = ?1, detail = ?2
+                WHERE id = ?3 AND device_id = ?4 AND state = 'queued'",
+                params![
+                    state,
+                    report.detail.chars().take(160).collect::<String>(),
+                    report.id,
+                    device_id
+                ],
+            )?;
+        }
+        let row = self
+            .db
+            .query_row(
+                "SELECT id, action FROM device_jobs
+            WHERE device_id = ?1 AND state = 'queued' ORDER BY id LIMIT 1",
+                [device_id],
+                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
+            )
+            .optional()?;
+        let Some((id, action)) = row else {
+            return Ok(None);
+        };
+        Ok(Some(DeviceJob {
+            id,
+            action: serde_json::from_str(&action).context("Decode queued action.")?,
+        }))
     }
 
     pub fn check_in(

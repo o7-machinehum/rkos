@@ -1,9 +1,13 @@
 use anyhow::{Context, Result, ensure};
 use c2kit_common::{
-    CHECKIN_INTERVAL, DEVICE_REPLY, HANDSHAKE_TIMEOUT, LegacyConfig, default_config_path,
-    load_settings, parse_port, valid_token,
+    CHECKIN_INTERVAL, CheckIn, CheckInReply, DEVICE_FRAME_LIMIT, DEVICE_PROTOCOL, DEVICE_REPLY,
+    DeviceAction, HANDSHAKE_TIMEOUT, JobResult, LegacyConfig, default_config_path, load_settings,
+    parse_port, valid_token,
 };
-use openssl::ssl::{Ssl, SslContext, SslContextBuilder, SslMethod, SslVerifyMode, SslVersion};
+use openssl::{
+    ssl::{Ssl, SslContext, SslContextBuilder, SslMethod, SslVerifyMode, SslVersion},
+    x509::X509,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
@@ -18,11 +22,16 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     net::{TcpStream, lookup_host},
     time::{sleep, timeout},
 };
 use tokio_openssl::SslStream;
+
+mod network_ota;
+mod ota;
+mod provision;
+mod vision;
 
 fn device_specs() -> Value {
     let mut host = MaybeUninit::<libc::utsname>::zeroed();
@@ -80,33 +89,107 @@ async fn connect(
     Ok(stream)
 }
 
-async fn check_in(stream: &mut SslStream<TcpStream>, frame: &str) -> Result<()> {
+async fn check_in(
+    stream: &mut BufReader<SslStream<TcpStream>>,
+    frame: &str,
+) -> Result<Option<CheckInReply>> {
     let deadline = CHECKIN_INTERVAL + HANDSHAKE_TIMEOUT;
     timeout(deadline, stream.write_all(frame.as_bytes())).await??;
-    let mut reply = [0; DEVICE_REPLY.len()];
-    timeout(deadline, stream.read_exact(&mut reply))
-        .await
-        .context("Timed out waiting for a check-in acknowledgment.")?
-        .context("Check-in was not acknowledged. Verify that device_key matches an active enrollment in the dashboard.")?;
-    ensure!(reply == DEVICE_REPLY, "Unexpected check-in reply.");
-    Ok(())
+    let mut reply = Vec::new();
+    timeout(
+        deadline,
+        stream
+            .take(DEVICE_FRAME_LIMIT as u64)
+            .read_until(b'\n', &mut reply),
+    )
+    .await
+    .context("Timed out waiting for a check-in acknowledgment.")??;
+    if reply == DEVICE_REPLY {
+        return Ok(None);
+    }
+    ensure!(
+        reply.ends_with(b"\n"),
+        "Check-in was not acknowledged. Verify the enrollment key."
+    );
+    Ok(Some(
+        serde_json::from_slice(&reply).context("Invalid device check-in reply.")?,
+    ))
 }
 
-async fn monitor(mut stream: SslStream<TcpStream>, key: &str) -> Result<()> {
-    check_in(&mut stream, &format!("{key} {}\n", device_specs())).await?;
+async fn monitor(stream: SslStream<TcpStream>, config: &Settings) -> Result<()> {
+    let mut stream = BufReader::new(stream);
+    let key = &config.device_key;
+    let mut report = network_ota::boot_result(key).await;
+    let first = serde_json::to_string(&CheckIn {
+        protocol: DEVICE_PROTOCOL,
+        specs: Some(device_specs()),
+        result: report.clone(),
+        vision: vision::report().await,
+    })?;
+    let reply = check_in(&mut stream, &format!("{key} {first}\n")).await?;
     println!("Device connected over TLS.");
 
-    let frame = format!("{key}\n");
-    let mut unsolicited = [0; 1];
+    let Some(mut reply) = reply else {
+        // Repair the system-info display when a newer device meets an older daemon.
+        sleep(CHECKIN_INTERVAL).await;
+        check_in(&mut stream, &format!("{key} {}\n", device_specs())).await?;
+        loop {
+            sleep(CHECKIN_INTERVAL).await;
+            check_in(&mut stream, &format!("{key}\n")).await?;
+        }
+    };
     loop {
-        tokio::select! {
-            _ = sleep(CHECKIN_INTERVAL) => check_in(&mut stream, &frame).await?,
-            result = stream.read(&mut unsolicited) => {
-                let result = result?;
-                ensure!(result == 0, "Unexpected check-in reply.");
-                return Ok(());
+        report = None;
+        if let Some(job) = reply.job {
+            match job.action {
+                DeviceAction::Vision { settings } => {
+                    let applied = vision::configure(settings).await;
+                    report = Some(JobResult {
+                        id: job.id,
+                        success: applied.is_ok(),
+                        detail: applied.map_or_else(
+                            |error| error.to_string(),
+                            |_| "Model settings saved.".into(),
+                        ),
+                    });
+                }
+                DeviceAction::Firmware {
+                    tag,
+                    image_bytes,
+                    sha256,
+                } => {
+                    match network_ota::install(
+                        job.id,
+                        key,
+                        config.firmware_repo.as_deref(),
+                        &tag,
+                        image_bytes,
+                        &sha256,
+                    )
+                    .await
+                    {
+                        Ok(()) => return Ok(()), // Next boot reports the installed filesystem.
+                        Err(error) => {
+                            report = Some(JobResult {
+                                id: job.id,
+                                success: false,
+                                detail: error.to_string(),
+                            })
+                        }
+                    }
+                }
             }
         }
+        sleep(CHECKIN_INTERVAL).await;
+        let frame = serde_json::to_string(&CheckIn {
+            protocol: DEVICE_PROTOCOL,
+            specs: None,
+            result: report.clone(),
+            vision: vision::report().await,
+        })?;
+        reply = check_in(&mut stream, &format!("{key} {frame}\n"))
+            .await?
+            .context("The check-in protocol changed during the connection.")?;
     }
 }
 
@@ -118,6 +201,8 @@ struct Settings {
     device_key: String,
     server_name: Option<String>,
     ca_file: Option<PathBuf>,
+    ca_pem: Option<String>,
+    firmware_repo: Option<String>,
 }
 
 impl Settings {
@@ -128,6 +213,8 @@ impl Settings {
             device_key: config.get("device_key")?.to_owned(),
             server_name: config.optional("server_name").map(str::to_owned),
             ca_file: config.optional("ca_file").map(PathBuf::from),
+            ca_pem: None,
+            firmware_repo: config.optional("firmware_repo").map(str::to_owned),
         })
     }
 }
@@ -154,16 +241,23 @@ async fn run(path: &Path) -> Result<()> {
     let mut tls = SslContextBuilder::new(SslMethod::tls_client())?;
     tls.set_min_proto_version(Some(SslVersion::TLS1_2))?;
     tls.set_verify(SslVerifyMode::PEER);
-    match config.ca_file {
-        Some(path) => tls.set_ca_file(directory.join(path)),
-        None => tls.set_default_verify_paths(),
+    match (&config.ca_file, &config.ca_pem) {
+        (Some(path), None) => tls.set_ca_file(directory.join(path))?,
+        (None, Some(pem)) => {
+            let certs = X509::stack_from_pem(pem.as_bytes())?;
+            ensure!(!certs.is_empty(), "No certificates in ca_pem.");
+            for cert in certs {
+                tls.cert_store_mut().add_cert(cert)?;
+            }
+        }
+        (None, None) => tls.set_default_verify_paths()?,
+        (Some(_), Some(_)) => anyhow::bail!("Use ca_file or ca_pem, not both."),
     }
-    .context("Could not load trusted certificates.")?;
     let tls = tls.build();
 
     loop {
         let result = match timeout(HANDSHAKE_TIMEOUT, connect(&tls, server, port, identity)).await {
-            Ok(Ok(stream)) => monitor(stream, key).await,
+            Ok(Ok(stream)) => monitor(stream, &config).await,
             Ok(Err(error)) => Err(error),
             Err(error) => Err(error.into()),
         };
@@ -175,17 +269,44 @@ async fn run(path: &Path) -> Result<()> {
     }
 }
 
+async fn managed() {
+    let path = Path::new("/etc/c2kitc.toml");
+    loop {
+        tokio::select! {
+            _ = provision::CONFIG_CHANGED.notified() => continue,
+            result = run(path) => {
+                if let Err(error) = result
+                    && load_settings(path, Settings::from_legacy).is_ok_and(|(settings, _)| !settings.device_key.is_empty())
+                {
+                    eprintln!("c2kitc: {error:#}");
+                }
+            }
+        }
+        tokio::select! {
+            _ = provision::CONFIG_CHANGED.notified() => {},
+            _ = sleep(Duration::from_secs(5)) => {},
+        }
+    }
+}
+
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
     let mut args = env::args_os().skip(1);
-    let path = args
-        .next()
-        .unwrap_or_else(|| default_config_path("/etc/c2kitc.toml", "/etc/c2kitc.conf").into());
+    let arg = args.next();
     if args.next().is_some() {
-        eprintln!("Usage: c2kitc [CONFIG_FILE]");
+        eprintln!("Usage: c2kitc [CONFIG_FILE | --ota]");
         return ExitCode::from(2);
     }
-    if let Err(error) = run(Path::new(&path)).await {
+    let result = if arg.as_deref() == Some(std::ffi::OsStr::new("--ota")) {
+        vision::initialize().await;
+        tokio::spawn(managed());
+        ota::serve().await
+    } else {
+        let path = arg
+            .unwrap_or_else(|| default_config_path("/etc/c2kitc.toml", "/etc/c2kitc.conf").into());
+        run(Path::new(&path)).await
+    };
+    if let Err(error) = result {
         eprintln!("c2kitc: {error:#}");
         return ExitCode::FAILURE;
     }

@@ -12,3 +12,9 @@ bind = "127.0.0.1"
 port = 8443
 tls_cert = "../device-tls.crt"
 tls_key = "../device-tls.key"
+# Set this to the address in the device TLS certificate when it differs from the dashboard host.
+# public_host = "devices.example.com"
+# Set this for a private CA. Self-signed listener certificates are included automatically.
+# provision_ca = "../ca.crt"
+# The public GitHub repository publishing sdcard.img.gz release assets.
+# firmware_repo = "owner/repository"
