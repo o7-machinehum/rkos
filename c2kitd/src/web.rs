@@ -1,12 +1,13 @@
 use crate::{
     AppError, AppResult,
     config::DeviceSettings,
-    store::{SESSION_AGE, SharedStore, Store, with_store},
+    mail::Mailer,
+    store::{Login, SESSION_AGE, SharedStore, Store, with_store},
 };
 use anyhow::{Context, Result, bail, ensure};
 use c2kit_common::{
-    DIAGNOSTIC_OUTPUT_LIMIT, DeviceAction, DeviceProvision, VisionSettings, parse_port, valid_device_host,
-    valid_firmware_repo, valid_release,
+    DIAGNOSTIC_OUTPUT_LIMIT, DeviceAction, DeviceProvision, VisionSettings, parse_port,
+    valid_device_host, valid_firmware_repo, valid_release,
 };
 use http_body_util::{BodyExt, Full, LengthLimitError, Limited};
 use hyper::{
@@ -69,6 +70,7 @@ pub fn canonical_origin(origin: &str) -> Result<String> {
 }
 
 pub struct Dashboard {
+    pub mail: Option<Arc<Mailer>>,
     pub origin: String,
     pub root: PathBuf,
     pub store: SharedStore,
@@ -249,6 +251,12 @@ impl Dashboard {
             Value::Null
         };
         let secure = self.origin.starts_with("https://");
+        if matches!(
+            path.as_str(),
+            "/api/register" | "/api/login" | "/api/request-reset"
+        ) {
+            return self.email_or_login(&path, data, token, secure).await;
+        }
         if path == "/api/provision" {
             let provisioning = self.provisioning.clone();
             return with_store(self.store.clone(), move |store| {
@@ -358,6 +366,70 @@ impl Dashboard {
         .await
     }
 
+    async fn email_or_login(
+        &self,
+        path: &str,
+        data: Value,
+        token: String,
+        secure: bool,
+    ) -> AppResult<Reply> {
+        let disabled = || {
+            AppError::Rejected(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Email delivery is not configured.",
+            )
+        };
+        let path = path.to_owned();
+        let mail = self.mail.clone();
+        let enabled = mail.is_some();
+        let (reply, link, background) = with_store(self.store.clone(), move |store| {
+            if path != "/api/login" && !enabled {
+                return Err(disabled());
+            }
+            let email = field(&data, "email");
+            let (reply, link) = match path.as_str() {
+                "/api/login" => match store.login(email, field(&data, "password"), &token)? {
+                    Login::Session(session) => (
+                        with_cookie(no_content(), &session, SESSION_AGE, secure),
+                        None,
+                    ),
+                    Login::Verify(link) if enabled => (
+                        json_reply(StatusCode::OK, json!({ "verificationRequired": true })),
+                        link,
+                    ),
+                    Login::Verify(_) => return Err(disabled()),
+                },
+                "/api/register" => (
+                    no_content(),
+                    store.register(email, confirmed_password(&data)?)?,
+                ),
+                "/api/request-reset" => (no_content(), store.request_reset(email)?),
+                _ => unreachable!(),
+            };
+            Ok((reply, link, path == "/api/request-reset"))
+        })
+        .await?;
+        if let Some(link) = link {
+            let mail = mail.ok_or_else(disabled)?;
+            if background {
+                tokio::spawn(async move {
+                    if let Err(error) = mail.send(link).await {
+                        eprintln!("Could not send password reset email: {error:#}");
+                    }
+                });
+            } else {
+                mail.send(link).await.map_err(|error| {
+                    eprintln!("Could not send verification email: {error:#}");
+                    AppError::Rejected(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "Could not send the verification email. Try again in a minute.",
+                    )
+                })?;
+            }
+        }
+        Ok(reply)
+    }
+
     async fn asset(&self, file: &str, content_type: &'static str) -> AppResult<Reply> {
         let bytes = fs::read(self.root.join(file))
             .await
@@ -368,6 +440,17 @@ impl Dashboard {
 
 fn field<'a>(data: &'a Value, name: &str) -> &'a str {
     data.get(name).and_then(Value::as_str).unwrap_or_default()
+}
+
+fn confirmed_password(data: &Value) -> AppResult<&str> {
+    let password = field(data, "password");
+    if password != field(data, "password_confirmation") {
+        return Err(AppError::Rejected(
+            StatusCode::BAD_REQUEST,
+            "Passwords do not match.",
+        ));
+    }
+    Ok(password)
 }
 
 fn device_id(value: &Value) -> AppResult<i64> {
@@ -385,27 +468,13 @@ fn post(
     secure: bool,
 ) -> AppResult<Reply> {
     match path {
-        "/api/register" => {
-            let username = field(data, "username").to_ascii_lowercase();
-            store.register(&username, field(data, "password"))?;
+        "/api/verify-email" => {
+            store.verify_email(field(data, "token"))?;
             Ok(no_content())
         }
-        "/api/login" => {
-            let username = field(data, "username").to_ascii_lowercase();
-            let replace = field(data, "replace_recovery_key") == "yes";
-            let (token, key) = store.login(&username, field(data, "password"), token, replace)?;
-            let reply = match key {
-                Some(key) => json_reply(StatusCode::OK, json!({ "recoveryKey": key })),
-                None => no_content(),
-            };
-            Ok(with_cookie(reply, &token, SESSION_AGE, secure))
-        }
-        "/api/recover" => {
-            let username = field(data, "username").to_ascii_lowercase();
-            let key = field(data, "recovery_key").to_ascii_lowercase();
-            let key = store.recover(&username, &key, field(data, "password"))?;
-            let reply = json_reply(StatusCode::OK, json!({ "recoveryKey": key }));
-            Ok(with_cookie(reply, "", 0, secure))
+        "/api/reset-password" => {
+            store.reset_password(field(data, "token"), confirmed_password(data)?)?;
+            Ok(with_cookie(no_content(), "", 0, secure))
         }
         "/api/logout" => {
             store.logout(token)?;

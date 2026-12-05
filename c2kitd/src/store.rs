@@ -1,4 +1,7 @@
-use crate::{AppError, AppResult};
+use crate::{
+    AppError, AppResult,
+    mail::{EmailLink, Purpose},
+};
 use anyhow::{Context, Result};
 use argon2::{
     Argon2, Params, PasswordHash, PasswordHasher, PasswordVerifier, password_hash::SaltString,
@@ -21,6 +24,42 @@ use std::{
 use tokio::sync::{Mutex, oneshot};
 
 pub const SESSION_AGE: i64 = 8 * 60 * 60;
+
+pub enum Login {
+    Session(String),
+    Verify(Option<EmailLink>),
+}
+
+const EMAIL_NO_LONGER_VALID: AppError = AppError::Rejected(
+    StatusCode::BAD_REQUEST,
+    "This email link is invalid or expired.",
+);
+
+fn email_address(address: &str) -> AppResult<&str> {
+    let address = address.trim();
+    if address.len() <= 254
+        && address
+            .bytes()
+            .all(|byte| byte.is_ascii_graphic() && !matches!(byte, b'<' | b'>' | b',' | b';'))
+        && address.split_once('@').is_some_and(|(name, domain)| {
+            !name.is_empty()
+                && !domain.contains('@')
+                && domain.split('.').count() > 1
+                && domain.split('.').all(|label| {
+                    !label.is_empty()
+                        && label
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                })
+        })
+    {
+        return Ok(address);
+    }
+    Err(AppError::Rejected(
+        StatusCode::BAD_REQUEST,
+        "Enter a valid email address.",
+    ))
+}
 
 pub type SharedStore = Arc<Mutex<Store>>;
 
@@ -129,23 +168,6 @@ impl Store {
             .with_context(|| format!("Could not open SQLite database {}", path.display()))?;
         db.execute_batch("PRAGMA foreign_keys = ON")?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if tx
-            .query_row(
-                "SELECT 1 FROM pragma_table_info('accounts') WHERE name = 'email'",
-                [],
-                |_| Ok(()),
-            )
-            .optional()?
-            .is_some()
-        {
-            tx.execute_batch(
-                "
-                ALTER TABLE accounts RENAME COLUMN email TO username;
-                ALTER TABLE sessions RENAME COLUMN email TO username;
-                ALTER TABLE accounts ADD COLUMN recovery_hash TEXT;
-            ",
-            )?;
-        }
         let old_devices = tx.query_row(
             "
             SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type='table' AND name='devices')
@@ -162,7 +184,17 @@ impl Store {
             CREATE TABLE IF NOT EXISTS accounts (
                 username TEXT PRIMARY KEY,
                 password TEXT NOT NULL,
-                recovery_hash TEXT
+                email_address TEXT NOT NULL COLLATE NOCASE,
+                email_verified INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE UNIQUE INDEX IF NOT EXISTS verified_account_email ON accounts(email_address)
+                WHERE email_verified = 1;
+            CREATE TABLE IF NOT EXISTS account_email_links (
+                username TEXT NOT NULL REFERENCES accounts(username),
+                purpose TEXT NOT NULL,
+                digest TEXT NOT NULL UNIQUE,
+                expires INTEGER NOT NULL,
+                PRIMARY KEY (username, purpose)
             );
             CREATE TABLE IF NOT EXISTS sessions (
                 token TEXT PRIMARY KEY,
@@ -241,77 +273,63 @@ impl Store {
         })
     }
 
-    pub fn register(&mut self, username: &str, password: &str) -> AppResult<()> {
-        if username.is_empty()
-            || username.len() > 32
-            || !username.bytes().all(|byte| {
-                byte.is_ascii_lowercase()
-                    || byte.is_ascii_digit()
-                    || matches!(byte, b'.' | b'_' | b'-')
-            })
-        {
-            return Err(AppError::Rejected(
-                StatusCode::BAD_REQUEST,
-                "Use 1 to 32 letters, numbers, dots, underscores, or hyphens for your username.",
-            ));
-        }
+    pub fn register(&mut self, address: &str, password: &str) -> AppResult<Option<EmailLink>> {
         validate_password(password)?;
         self.registrations
             .check(12, "Too many signup requests. Try again in a minute.")?;
-        let rows = self.db.execute(
-            "INSERT INTO accounts (username, password) VALUES (?1, ?2) ON CONFLICT(username) DO NOTHING",
-            params![username, hash_password(password)?],
+        let address = email_address(address)?;
+        let username = address.to_ascii_lowercase();
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let rows = tx.execute(
+            "INSERT INTO accounts (username, password, email_address) VALUES (?1, ?2, ?3)
+             ON CONFLICT(username) DO NOTHING",
+            params![username, hash_password(password)?, address],
         )?;
-        if rows != 1 {
-            return Err(AppError::Rejected(
-                StatusCode::CONFLICT,
-                "That username is already taken.",
-            ));
+        if rows == 0 {
+            return Ok(None);
         }
-        Ok(())
+        let link = Self::issue_link(&tx, &username, Purpose::Verify)?;
+        tx.commit()?;
+        Ok(link)
     }
 
-    pub fn login(
-        &mut self,
-        username: &str,
-        password: &str,
-        old_token: &str,
-        replace_key: bool,
-    ) -> AppResult<(String, Option<String>)> {
+    pub fn login(&mut self, address: &str, password: &str, old_token: &str) -> AppResult<Login> {
         let incorrect = || {
             AppError::Rejected(
                 StatusCode::UNAUTHORIZED,
-                "Username or password is incorrect.",
+                "Email or password is incorrect.",
             )
         };
-        if username.is_empty()
-            || username.len() > 254
-            || password.is_empty()
-            || password.len() > 128
-        {
+        let username = email_address(address)
+            .map_err(|_| incorrect())?
+            .to_ascii_lowercase();
+        if password.is_empty() || password.len() > 128 {
             return Err(incorrect());
         }
         self.logins
             .check(30, "Too many sign-in attempts. Try again in a minute.")?;
-        let tx = self
-            .db
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let account: Option<(String, Option<String>)> = tx.query_row(
-            "SELECT password, recovery_hash FROM accounts WHERE username = ?1 AND password IS NOT NULL",
-            [username],
+        let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let account: Option<(String, bool)> = tx.query_row(
+            "SELECT password, email_verified FROM accounts WHERE username = ?1",
+            [&username],
             |row| Ok((row.get(0)?, row.get(1)?)),
         ).optional()?;
-        let hash = account
-            .as_ref()
-            .map_or(&self.dummy_password, |(hash, _)| hash);
+        let hash = account.as_ref().map_or(&self.dummy_password, |(hash, _)| hash);
         let verified = PasswordHash::new(hash).is_ok_and(|hash| {
             Argon2::default()
                 .verify_password(password.as_bytes(), &hash)
                 .is_ok()
         });
-        let Some((_, recovery_hash)) = account.filter(|_| verified) else {
+        let Some((_, email_verified)) = account.filter(|_| verified) else {
             return Err(incorrect());
         };
+        if !email_verified {
+            let link = Self::issue_link(&tx, &username, Purpose::Verify)?;
+            tx.commit()?;
+            return Ok(Login::Verify(link));
+        }
         let now = unix_time();
         let token = random_token()?;
         tx.execute(
@@ -322,61 +340,101 @@ impl Store {
             "INSERT INTO sessions (token, username, expires) VALUES (?1, ?2, ?3)",
             params![token_hash(&token), username, now + SESSION_AGE],
         )?;
-        let mut recovery_key = None;
-        if replace_key || recovery_hash.as_deref().unwrap_or_default().is_empty() {
-            let replacement = random_token()?;
-            let rows = tx.execute(
-                "UPDATE accounts SET recovery_hash = ?1 WHERE username = ?2 AND (recovery_hash IS NULL OR ?3)",
-                params![token_hash(&replacement), username, replace_key],
-            )?;
-            if rows == 1 {
-                recovery_key = Some(replacement);
-            }
-        }
         tx.commit()?;
-        Ok((token, recovery_key))
+        Ok(Login::Session(token))
     }
 
-    pub fn recover(&mut self, username: &str, key: &str, password: &str) -> AppResult<String> {
-        let incorrect = || {
-            AppError::Rejected(
-                StatusCode::UNAUTHORIZED,
-                "Username or recovery key is incorrect.",
-            )
-        };
-        validate_password(password)?;
-        if username.is_empty() || username.len() > 254 || !valid_token(key.as_bytes()) {
-            return Err(incorrect());
-        }
-        self.recoveries
-            .check(30, "Too many recovery attempts. Try again in a minute.")?;
-        let digest = token_hash(key);
-        let exists = self
-            .db
-            .query_row(
-                "SELECT 1 FROM accounts WHERE username = ?1 AND recovery_hash = ?2",
-                params![username, digest],
-                |_| Ok(()),
-            )
-            .optional()?;
-        if exists.is_none() {
-            return Err(incorrect());
-        }
-        let password = hash_password(password)?;
-        let replacement = random_token()?;
+    fn issue_link(
+        db: &Connection,
+        username: &str,
+        purpose: Purpose,
+    ) -> AppResult<Option<EmailLink>> {
+        let now = unix_time();
+        let lifetime = purpose.lifetime();
+        let token = random_token()?;
+        let digest = token_hash(&token);
+        let address: Option<String> = db.query_row(
+            "INSERT INTO account_email_links (username, purpose, digest, expires)
+             SELECT username, ?2, ?3, ?4 FROM accounts WHERE username = ?1
+                AND email_verified = (?2 = 'reset-password')
+             ON CONFLICT(username, purpose) DO UPDATE SET digest = excluded.digest, expires = excluded.expires
+             WHERE account_email_links.expires <= ?5
+             RETURNING (SELECT email_address FROM accounts WHERE username = ?1)",
+            params![username, purpose.name(), digest, now + lifetime, now + lifetime - 60],
+            |row| row.get(0),
+        ).optional()?;
+        Ok(address.map(|address| EmailLink {
+            address,
+            token,
+            digest,
+            purpose,
+        }))
+    }
+
+    pub fn verify_email(&mut self, token: &str) -> AppResult<()> {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let username = Self::use_link(&tx, token, Purpose::Verify)?;
         let rows = tx.execute(
-            "UPDATE accounts SET password = ?1, recovery_hash = ?2 WHERE username = ?3 AND recovery_hash = ?4",
-            params![password, token_hash(&replacement), username, digest],
+            "UPDATE accounts SET email_verified = 1 WHERE username = ?1
+               AND NOT EXISTS (SELECT 1 FROM accounts existing
+                  WHERE existing.email_address = accounts.email_address AND existing.email_verified = 1)",
+            [&username],
         )?;
         if rows != 1 {
-            return Err(incorrect());
+            return Err(AppError::Rejected(
+                StatusCode::CONFLICT,
+                "This email address is already verified for another account.",
+            ));
         }
-        tx.execute("DELETE FROM sessions WHERE username = ?1", [username])?;
         tx.commit()?;
-        Ok(replacement)
+        Ok(())
+    }
+
+    pub fn request_reset(&mut self, address: &str) -> AppResult<Option<EmailLink>> {
+        self.recoveries.check(
+            20,
+            "Too many password reset requests. Try again in a minute.",
+        )?;
+        let address = email_address(address)?;
+        let username: Option<String> = self
+            .db
+            .query_row(
+                "SELECT username FROM accounts WHERE email_address = ?1 AND email_verified = 1",
+                [address],
+                |row| row.get(0),
+            )
+            .optional()?;
+        match username {
+            Some(username) => Self::issue_link(&self.db, &username, Purpose::Reset),
+            None => Ok(None),
+        }
+    }
+
+    pub fn reset_password(&mut self, token: &str, password: &str) -> AppResult<()> {
+        validate_password(password)?;
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let username = Self::use_link(&tx, token, Purpose::Reset)?;
+        tx.execute(
+            "UPDATE accounts SET password = ?1 WHERE username = ?2",
+            params![hash_password(password)?, username],
+        )?;
+        tx.execute("DELETE FROM sessions WHERE username = ?1", [&username])?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn use_link(db: &Connection, token: &str, purpose: Purpose) -> AppResult<String> {
+        if !valid_token(token.as_bytes()) {
+            return Err(EMAIL_NO_LONGER_VALID);
+        }
+        db.query_row(
+            "DELETE FROM account_email_links WHERE purpose = ?1 AND digest = ?2 AND expires > ?3 RETURNING username",
+            params![purpose.name(), token_hash(token), unix_time()], |row| row.get(0),
+        ).optional()?.ok_or(EMAIL_NO_LONGER_VALID)
     }
 
     pub fn account(&self, token: &str, message: &'static str) -> AppResult<String> {
@@ -449,7 +507,7 @@ impl Store {
                 }))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(json!({ "username": username, "devices": devices }))
+        Ok(json!({ "email": username, "devices": devices }))
     }
 
     pub fn device_key(&self, username: &str, id: Option<i64>) -> AppResult<Value> {
@@ -676,5 +734,61 @@ fn require_device(rows: usize) -> AppResult<()> {
             StatusCode::NOT_FOUND,
             "Device not found.",
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn email_verification_and_password_reset_are_single_use() {
+        let mut store = Store::open(Path::new(":memory:")).unwrap();
+        let signup = store
+            .register("camera@example.com", "initial password")
+            .ok()
+            .flatten()
+            .unwrap();
+        assert!(
+            store
+                .register("CAMERA@example.com", "duplicate password")
+                .ok()
+                .unwrap()
+                .is_none()
+        );
+        assert!(matches!(
+            store.login("CAMERA@example.com", "initial password", ""),
+            Ok(Login::Verify(None))
+        ));
+        assert!(store.verify_email(&signup.token).is_ok());
+        assert!(store.verify_email(&signup.token).is_err());
+        let Login::Session(session) = store.login("CAMERA@example.com", "initial password", "").ok().unwrap()
+        else {
+            panic!("Verified account could not sign in");
+        };
+
+        let reset = store
+            .request_reset("CAMERA@example.com")
+            .ok()
+            .flatten()
+            .unwrap();
+        assert_eq!(reset.address, "camera@example.com");
+        assert!(store.verify_email(&reset.token).is_err());
+        assert!(
+            store
+                .reset_password(&reset.token, "replacement password")
+                .is_ok()
+        );
+        assert!(
+            store
+                .reset_password(&reset.token, "another password")
+                .is_err()
+        );
+        assert!(store.account(&session, "Sign in.").is_err());
+        assert!(store.login("CAMERA@example.com", "initial password", "").is_err());
+        assert!(matches!(
+            store.login("camera@example.com", "replacement password", ""),
+            Ok(Login::Session(_))
+        ));
     }
 }

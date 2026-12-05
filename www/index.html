@@ -15,7 +15,7 @@
     <section id="login" class="auth" hidden>
       <h1>Sign in</h1>
       <form id="login-form" method="post">
-        <label>Username <input name="username" autocomplete="username" required></label>
+        <label>Email <input name="email" type="email" autocomplete="username" maxlength="254" required></label>
         <label>Password <input name="password" type="password" autocomplete="current-password" required></label>
         <button>Sign in</button>
       </form>
@@ -37,8 +37,9 @@
     <section id="register" class="auth" hidden>
       <h1>Create an account</h1>
       <form id="register-form" method="post">
-        <label>Username <input name="username" autocomplete="username" maxlength="32" required></label>
+        <label>Email <input name="email" type="email" autocomplete="username" maxlength="254" required></label>
         <label>Password <input name="password" type="password" autocomplete="new-password" minlength="8" maxlength="128" required></label>
+        <label>Confirm password <input name="password_confirmation" type="password" autocomplete="new-password" minlength="8" maxlength="128" required></label>
         <button>Create an account</button>
       </form>
       <p><button id="show-login" class="link" type="button">Back to sign in</button></p>
@@ -47,23 +48,24 @@
     <section id="recover" class="auth" hidden>
       <h1>Reset your password</h1>
       <form id="recover-form" method="post">
-        <label>Username <input name="username" autocomplete="username" required></label>
-        <label>Recovery key <input name="recovery_key" class="mono" autocomplete="off" spellcheck="false" required></label>
-        <label>New password <input name="password" type="password" autocomplete="new-password" minlength="8" maxlength="128" required></label>
-        <button>Reset password</button>
+        <label>Email <input name="email" type="email" autocomplete="email" maxlength="254" required></label>
+        <button>Send reset link</button>
       </form>
       <p><button id="cancel-recover" class="link" type="button">Back to sign in</button></p>
     </section>
 
-    <section id="recovery-key" class="auth" hidden>
-      <h1>Save your recovery key</h1>
-      <p>Keep this key somewhere safe. It’s shown once and can reset your password.</p>
-      <label for="recovery-key-value">Recovery key</label>
-      <div class="input-row">
-        <input id="recovery-key-value" class="mono" readonly spellcheck="false">
-        <button id="copy-recovery-key" class="secondary" type="button">Copy</button>
-      </div>
-      <p><button id="continue-recovery" type="button">Continue</button></p>
+    <section id="verify-email" class="auth" hidden>
+      <h1>Verify your email</h1>
+      <button id="confirm-email" type="button">Verify email</button>
+    </section>
+
+    <section id="reset-password" class="auth" hidden>
+      <h1>Choose a new password</h1>
+      <form id="reset-form" method="post">
+        <label>New password <input name="password" type="password" autocomplete="new-password" minlength="8" maxlength="128" required></label>
+        <label>Confirm password <input name="password_confirmation" type="password" autocomplete="new-password" minlength="8" maxlength="128" required></label>
+        <button>Reset password</button>
+      </form>
     </section>
 
     <section id="dashboard" hidden>
@@ -84,7 +86,7 @@
           </div>
         </template>
         <div id="account">
-          <span id="account-username"></span>
+          <span id="account-email"></span>
           <button id="sign-out" class="link" type="button">Sign out</button>
         </div>
       </aside>

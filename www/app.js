@@ -1,14 +1,13 @@
 "use strict";
 
 const byId = (id) => document.getElementById(id);
-const pages = ["login", "register", "about", "recover", "recovery-key", "dashboard", "provision"];
+const pages = ["login", "register", "about", "recover", "verify-email", "reset-password", "dashboard", "provision"];
 const signedInPage = location.pathname === "/provision" ? "provision" : "dashboard";
 let page;
 let refreshId = 0;
 let devices = [];
 let selectedDevice;
 let enrollment;
-let recoveryNext;
 let modelDraftDevice;
 const cocoLabels = (
   "person|bicycle|car|motorcycle|airplane|bus|train|truck|boat|traffic light|fire hydrant|stop sign|parking meter|bench|bird|cat|dog|horse|sheep|cow|" +
@@ -54,7 +53,6 @@ function show(next) {
   main.classList.toggle("signed-in", next === "dashboard");
   main.querySelector(".logo").hidden = signedIn;
   (next === "dashboard" ? byId("device-pane") : main).append(byId("message"));
-  if (next !== "recovery-key") byId("recovery-key-value").value = "";
   if (!signedIn) {
     devices = [];
     diagnosticTranscripts.clear();
@@ -258,7 +256,7 @@ function renderModels(device, jobMessage) {
 
 function renderDevices(data) {
   devices = data.devices;
-  byId("account-username").textContent = data.username;
+  byId("account-email").textContent = data.email;
   const list = byId("device-list");
   for (const [index, device] of devices.entries()) {
     if (!list.children[index]) list.append(byId("device-row").content.cloneNode(true));
@@ -317,7 +315,11 @@ function onSubmit(formId, handler) {
     const submit = form.querySelector("button");
     submit.disabled = true;
     try {
-      await handler(Object.fromEntries(new FormData(form)));
+      const data = Object.fromEntries(new FormData(form));
+      if ("password_confirmation" in data && data.password_confirmation !== data.password) {
+        throw new Error("Passwords do not match.");
+      }
+      await handler(data);
       form.reset();
     } catch (error) {
       notifyActionError(error);
@@ -342,13 +344,16 @@ function onClick(id, handler) {
   });
 }
 
-function showRecoveryKey(key, next) {
-  show("recovery-key");
-  byId("recovery-key-value").value = key;
-  recoveryNext = next;
+const emailLink = new URLSearchParams(location.hash.slice(1));
+function clearEmailLink() {
+  const url = new URL(location.href);
+  url.hash = "";
+  window.history.replaceState(null, "", url);
 }
 
-refresh();
+if (emailLink.has("verify-email")) show("verify-email");
+else if (emailLink.has("reset-password")) show("reset-password");
+else refresh();
 
 byId("show-register").addEventListener("click", () => show("register"));
 byId("show-login").addEventListener("click", () => show("login"));
@@ -356,26 +361,36 @@ byId("show-about").addEventListener("click", () => show("about"));
 byId("close-about").addEventListener("click", () => show("login"));
 byId("show-recover").addEventListener("click", () => show("recover"));
 byId("cancel-recover").addEventListener("click", () => show("login"));
-onClick("continue-recovery", async () => {
-  if (recoveryNext === "dashboard") await refresh();
-  else show("login");
-});
 
+onClick("confirm-email", async () => {
+  await request("/api/verify-email", { token: emailLink.get("verify-email") });
+  clearEmailLink();
+  await refresh();
+  notify("Email verified.");
+});
 onSubmit("login-form", async (data) => {
   const result = await request("/api/login", data);
-  if (result?.recoveryKey) showRecoveryKey(result.recoveryKey, "dashboard");
-  else await refresh();
+  if (result?.verificationRequired) {
+    notify("Check your email for a verification link, then sign in again.");
+  } else {
+    await refresh();
+  }
 });
 onSubmit("register-form", async (data) => {
   await request("/api/register", data);
   show("login");
-  byId("login-form").elements.username.value = data.username;
-  notify("Account created. You can now sign in.");
+  byId("login-form").elements.email.value = data.email;
+  notify("If this is a new account, check your email for a verification link.");
 });
 onSubmit("recover-form", async (data) => {
-  const result = await request("/api/recover", data);
-  byId("login-form").elements.username.value = data.username;
-  showRecoveryKey(result.recoveryKey, "login");
+  await request("/api/request-reset", data);
+  notify("If that address is verified on an account, we’ll send a password reset link.");
+});
+onSubmit("reset-form", async (data) => {
+  await request("/api/reset-password", { ...data, token: emailLink.get("reset-password") });
+  clearEmailLink();
+  show("login");
+  notify("Password reset. You can now sign in.");
 });
 onSubmit("firmware-form", async (data) => {
   const id = selectedDevice;
@@ -553,16 +568,4 @@ onClick("add-device", async () => {
   await refresh();
 });
 
-async function copy(input, label) {
-  try {
-    await navigator.clipboard.writeText(input.value);
-    notify(label + " copied.");
-  } catch {
-    input.focus();
-    input.select();
-    notify("Press Ctrl+C to copy.");
-  }
-}
-
-onClick("copy-recovery-key", () => copy(byId("recovery-key-value"), "Recovery key"));
 setInterval(() => { if (page === "dashboard") refresh(); }, 5000);

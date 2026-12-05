@@ -80,7 +80,6 @@ label input { display: block; margin-top: .25rem; font-weight: 400; }
 button { padding: .4rem .8rem; background: var(--accent); color: white; border-color: var(--accent); cursor: pointer; }
 button:disabled { opacity: .65; cursor: wait; }
 button:hover:enabled { filter: brightness(.92); }
-.secondary { background: var(--panel); border-color: var(--line); color: var(--text); }
 .link { background: none; color: var(--accent); padding: 0; border: 0; text-decoration: underline; text-underline-offset: .2em; }
 .login-links {
   display: flex;
@@ -301,7 +300,5 @@ main.signed-in {
   .settings-form { grid-template-columns: minmax(0, 1fr); }
 }
 
-.input-row { display: flex; gap: .45rem; margin-top: .25rem; }
-.input-row button { flex-shrink: 0; }
 #message { margin-top: 1.2rem; color: var(--accent); }
 #message.error { color: var(--error); }

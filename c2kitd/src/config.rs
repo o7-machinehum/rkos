@@ -10,6 +10,15 @@ pub struct Settings {
     pub web: WebSettings,
     #[serde(default)]
     pub device: DeviceSettings,
+    pub email: Option<EmailSettings>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EmailSettings {
+    pub from: String,
+    pub verification_template: String,
+    pub reset_template: String,
 }
 
 #[derive(Deserialize)]
@@ -59,6 +68,7 @@ impl Settings {
                 root: config.get("web_root")?.into(),
             },
             device,
+            email: None,
         })
     }
 }

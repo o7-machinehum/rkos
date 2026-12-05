@@ -1,5 +1,6 @@
 mod config;
 mod device;
+mod mail;
 mod store;
 mod web;
 
@@ -63,6 +64,10 @@ async fn run(path: &Path) -> Result<()> {
     println!("Listening on {address} | Dashboard: {origin}");
 
     let dashboard = web::Dashboard {
+        mail: config
+            .email
+            .map(|settings| mail::Mailer::new(settings, origin.clone()).map(Arc::new))
+            .transpose()?,
         provisioning: devices
             .as_ref()
             .map(|_| {
