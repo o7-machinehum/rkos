@@ -7,7 +7,7 @@ let page;
 let refreshId = 0;
 let devices = [];
 let selectedDevice;
-let enrollmentDevice;
+let enrollment;
 let recoveryNext;
 let modelDraftDevice;
 const cocoLabels = (
@@ -49,9 +49,8 @@ function show(next) {
     devices = [];
     diagnosticTranscripts.clear();
     clearDiagnosticInput();
-    selectedDevice = enrollmentDevice = modelDraftDevice = undefined;
+    selectedDevice = enrollment = modelDraftDevice = undefined;
     byId("device-list").replaceChildren();
-    byId("enrollment-key").value = "";
   }
   notify();
 }
@@ -88,7 +87,6 @@ function renderSelection() {
   byId("device-empty").hidden = Boolean(device);
   byId("device-empty").textContent = devices.length ? "Select a device." : "Add a device to get started.";
   byId("device-info").hidden = !device;
-  byId("enrollment").hidden = !device || enrollmentDevice !== device.id;
   if (!device) return;
 
   byId("provision-note").hidden = Boolean(device.lastSeen);
@@ -261,10 +259,7 @@ function renderDevices(data) {
     trash.setAttribute("aria-label", trash.title);
   }
   while (list.children.length > devices.length) list.lastElementChild.remove();
-  if (!devices.some(({ id }) => id === enrollmentDevice)) {
-    enrollmentDevice = undefined;
-    byId("enrollment-key").value = "";
-  }
+  if (enrollment && !devices.some(({ id }) => id === enrollment.id)) enrollment = undefined;
   if (selectedDevice !== undefined && !devices.some(({ id }) => id === selectedDevice)) {
     selectedDevice = undefined;
     selectDeviceTab(byId("cloud-tab"));
@@ -480,18 +475,12 @@ async function provisionOverUsb(payload) {
   await handoffToDevice("/setup", "setup", async () => {
     const { id, bundle } = await request("/api/provision", payload);
     if (page === "dashboard" && selectedDevice === id) {
-      enrollmentDevice = id;
-      byId("enrollment-key").value = bundle.device_key;
-      renderSelection();
+      enrollment = { id, key: bundle.device_key };
     }
     return bundle;
   },
     "Finish linking in the device tab.");
-  if (payload.id !== undefined && enrollmentDevice === payload.id) {
-    enrollmentDevice = undefined;
-    byId("enrollment-key").value = "";
-    renderSelection();
-  }
+  if (enrollment && enrollment.id === payload.id) enrollment = undefined;
   notify("Device linked. It will check in when it has internet access.");
 }
 
@@ -499,7 +488,7 @@ onClick("link-usb-device", () => provisionOverUsb({}));
 onClick("provision-selected-device", () => {
   const id = selectedDevice;
   const device = devices.find((device) => device.id === id);
-  const key = !device.lastSeen && enrollmentDevice === id ? byId("enrollment-key").value : "";
+  const key = !device.lastSeen && enrollment?.id === id ? enrollment.key : "";
   if (!key && !window.confirm("Provisioning this device will replace its existing key. Continue?")) return;
   return provisionOverUsb({ id, device_key: key || undefined });
 });
@@ -544,8 +533,8 @@ onClick("add-device", async () => {
   const data = await request("/api/device/key", {});
   if (page !== "dashboard") return;
   clearDiagnosticInput();
-  selectedDevice = enrollmentDevice = data.id;
-  byId("enrollment-key").value = data.key;
+  selectedDevice = data.id;
+  enrollment = { id: data.id, key: data.key };
   selectDeviceTab(byId("cloud-tab"));
   await refresh();
 });
@@ -561,6 +550,5 @@ async function copy(input, label) {
   }
 }
 
-onClick("copy-key", () => copy(byId("enrollment-key"), "Device key"));
 onClick("copy-recovery-key", () => copy(byId("recovery-key-value"), "Recovery key"));
 setInterval(() => { if (page === "dashboard") refresh(); }, 5000);

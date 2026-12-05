@@ -294,8 +294,6 @@ main.signed-in {
 .settings-section dt, .settings-section dd { padding-block: .2rem; }
 .settings-section dd { margin: 0; font-family: ui-monospace, monospace; font-variant-numeric: tabular-nums; }
 #device-status[data-online="true"] { color: #27613d; }
-#enrollment { max-width: 36rem; margin-top: 1rem; padding-top: .85rem; border-top: 1px solid var(--line); }
-#enrollment-key { text-align: left; }
 
 @media (max-width: 38rem) {
   #dashboard { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto 1fr; }
