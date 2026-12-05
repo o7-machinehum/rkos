@@ -27,11 +27,21 @@ let diagnosticDraft = "";
 cocoLabels.forEach((label, id) => modelForm.elements.trigger.add(new Option(label, id)));
 modelForm.addEventListener("input", () => { modelDraftDevice = selectedDevice; });
 
+class DeviceTabClosedError extends Error {}
+
 function notify(text = "", error = false) {
   const message = byId("message");
   message.textContent = text;
   message.classList.toggle("error", error);
   message.hidden = !text;
+}
+
+function notifyActionError(error) {
+  if (error instanceof DeviceTabClosedError) {
+    notify();
+  } else {
+    notify(error.message, true);
+  }
 }
 
 function show(next) {
@@ -310,7 +320,7 @@ function onSubmit(formId, handler) {
       await handler(Object.fromEntries(new FormData(form)));
       form.reset();
     } catch (error) {
-      notify(error.message, true);
+      notifyActionError(error);
     } finally {
       submit.disabled = false;
     }
@@ -325,7 +335,7 @@ function onClick(id, handler) {
     try {
       await handler();
     } catch (error) {
-      notify(error.message, true);
+      notifyActionError(error);
     } finally {
       button.disabled = false;
     }
@@ -441,7 +451,7 @@ function handoffToDevice(path, action, load, prompt) {
       finish(new Error("The device setup tab did not respond. Check the USB connection and firmware version."));
     }, 15000);
     const closeCheck = setInterval(() => {
-      if (tab.closed) finish(new Error("The device tab was closed."));
+      if (tab.closed) finish(new DeviceTabClosedError());
     }, 500);
 
     function finish(error) {
