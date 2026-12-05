@@ -103,64 +103,91 @@
                     title="These options work over the internet.">Cloud</button>
           </div>
 
-          <div id="cloud-panel" role="tabpanel" aria-labelledby="cloud-tab" tabindex="0">
-            <h3 id="connection-heading">Connection</h3>
-            <dl aria-labelledby="connection-heading">
-              <dt>Status</dt><dd id="device-status"></dd>
-              <dt>Last connection</dt><dd id="device-connected"></dd>
-              <dt>Last check-in</dt><dd id="device-last-seen"></dd>
-              <dt>IP address</dt><dd id="device-address" class="mono"></dd>
-            </dl>
-            <h3 id="system-heading">System</h3>
-            <dl aria-labelledby="system-heading">
-              <dt>Operating system</dt><dd id="device-system"></dd>
-              <dt>Kernel</dt><dd id="device-kernel"></dd>
-              <dt>Architecture</dt><dd id="device-architecture"></dd>
-              <dt>Logical CPUs</dt><dd id="device-cpus"></dd>
-              <dt>Memory</dt><dd id="device-memory"></dd>
-            </dl>
-            <details>
-              <summary>Firmware update</summary>
-              <form id="firmware-form">
+          <div id="cloud-panel" class="settings-panel" role="tabpanel" aria-labelledby="cloud-tab" tabindex="0">
+            <div class="settings-overview">
+              <section class="settings-section" aria-labelledby="connection-heading">
+                <h3 id="connection-heading">Connection</h3>
+                <dl>
+                  <dt>Status</dt><dd id="device-status"></dd>
+                  <dt>Last check-in</dt><dd id="device-last-seen"></dd>
+                  <dt>IP address</dt><dd id="device-address"></dd>
+                </dl>
+              </section>
+              <section class="settings-section" aria-labelledby="system-heading">
+                <h3 id="system-heading">System</h3>
+                <dl>
+                  <dt>Operating system</dt><dd id="device-system"></dd>
+                  <dt>Kernel</dt><dd id="device-kernel"></dd>
+                  <dt>Architecture</dt><dd id="device-architecture"></dd>
+                  <dt>Logical CPUs</dt><dd id="device-cpus"></dd>
+                  <dt>Memory</dt><dd id="device-memory"></dd>
+                </dl>
+              </section>
+            </div>
+            <section class="settings-section" aria-labelledby="cloud-firmware-heading">
+              <h3 id="cloud-firmware-heading">Firmware update</h3>
+              <p>Queue a GitHub release for the device to install on its next check-in.</p>
+              <form id="firmware-form" class="settings-form">
                 <label>GitHub release tag <input name="tag" required maxlength="100"></label>
                 <label>Uncompressed image bytes <input name="imageBytes" type="number" min="512" step="512" required></label>
-                <label>Uncompressed image SHA-256 <input name="sha256" class="mono" pattern="[0-9a-f]{64}" required></label>
-                <button id="queue-firmware" type="submit">Queue update</button>
+                <label class="settings-full">Uncompressed image SHA-256 <input name="sha256" class="mono" pattern="[0-9a-f]{64}" required></label>
+                <button id="queue-firmware" class="settings-action" type="submit">Queue update</button>
               </form>
               <p id="firmware-state" role="status"></p>
-            </details>
-            <details id="models-panel">
-              <summary>Models</summary>
+            </section>
+            <section id="models-panel" class="settings-section" aria-labelledby="models-heading">
+              <h3 id="models-heading">Models</h3>
               <p id="model-status"></p>
-              <form id="model-form" hidden>
-                <label><input name="enabled" type="checkbox"> Run YOLOv5 object detection</label>
+              <form id="model-form" class="settings-form" hidden>
+                <label class="settings-full settings-checkbox"><input name="enabled" type="checkbox"> Run YOLOv5 object detection</label>
                 <label>Model <select name="model"><option value="nano">Nano · faster</option><option value="detail">Detail · 640-pixel input</option></select></label>
                 <label>Trigger class <select name="trigger"><option value="">None</option></select></label>
-                <button id="queue-model" type="submit">Save model settings</button>
+                <button id="queue-model" class="settings-action" type="submit">Save model settings</button>
               </form>
               <p id="model-job" role="status"></p>
               <ul id="model-detections"></ul>
               <ul id="model-triggers" aria-label="Recent detection triggers"></ul>
-            </details>
+            </section>
+            <section class="settings-section" aria-labelledby="diagnostics-heading">
+              <h3 id="diagnostics-heading">Diagnostics</h3>
+              <p id="diagnostic-status" role="status"></p>
+              <div id="diagnostic-terminal" class="diagnostic-terminal" hidden>
+                <pre id="diagnostic-output" aria-label="Diagnostic transcript" role="log" tabindex="0"></pre>
+                <form id="diagnostic-form" class="diagnostic-prompt" autocomplete="off">
+                  <span aria-hidden="true">$</span>
+                  <input name="command" aria-label="Read-only diagnostic command"
+                         maxlength="12" spellcheck="false" required>
+                </form>
+              </div>
+            </section>
           </div>
 
-          <div id="local-panel" role="tabpanel" aria-labelledby="local-tab" hidden>
-            <p><button id="provision-selected-device" type="button">Provision over USB</button></p>
-            <div id="enrollment" hidden>
-              <label for="enrollment-key">Device key</label>
-              <div class="input-row">
-                <input id="enrollment-key" class="mono" readonly spellcheck="false">
-                <button id="copy-key" class="secondary" type="button">Copy</button>
+          <div id="local-panel" class="settings-panel" role="tabpanel" aria-labelledby="local-tab" hidden>
+            <section class="settings-section" aria-labelledby="provision-heading">
+              <div class="settings-row">
+                <h3 id="provision-heading">Provisioning</h3>
+                <button id="provision-selected-device" class="settings-action" type="button">Provision over USB</button>
               </div>
-              <p>Save this key as <code>device_key</code> in the device’s <code>/etc/c2kitc.toml</code> config file.</p>
-            </div>
-            <details>
-              <summary>Firmware update</summary>
-              <form id="usb-update-form">
+              <div id="enrollment" hidden>
+                <label for="enrollment-key">Device key for manual setup</label>
+                <div class="input-row">
+                  <input id="enrollment-key" class="mono" readonly spellcheck="false">
+                  <button id="copy-key" class="settings-action" type="button">Copy</button>
+                </div>
+                <p>Save this key as <code>device_key</code> in the device’s <code>/etc/c2kitc.toml</code> config file.</p>
+              </div>
+            </section>
+            <section class="settings-section settings-row" aria-labelledby="root-password-heading">
+              <h3 id="root-password-heading">Root password</h3>
+              <a class="settings-action" href="http://192.168.77.1:8080/password" target="_blank" rel="noopener">Change root password</a>
+            </section>
+            <section class="settings-section" aria-labelledby="usb-firmware-heading">
+              <h3 id="usb-firmware-heading">Firmware update</h3>
+              <form id="usb-update-form" class="settings-form settings-inline">
                 <label>SD card image <input name="image" type="file" accept=".img,.gz" required></label>
-                <button type="submit">Update over USB</button>
+                <button class="settings-action" type="submit">Update over USB</button>
               </form>
-            </details>
+            </section>
           </div>
         </section>
       </div>

@@ -6,7 +6,7 @@ use crate::{
 use anyhow::{Context, Result, bail, ensure};
 use c2kit_common::{
     CHECKIN_INTERVAL, CheckIn, CheckInReply, DEVICE_FRAME_LIMIT, DEVICE_PROTOCOL, DEVICE_REPLY,
-    HANDSHAKE_TIMEOUT, valid_token,
+    DeviceAction, DeviceJob, HANDSHAKE_TIMEOUT, JobResult, valid_token,
 };
 use openssl::{
     asn1::Asn1Time,
@@ -18,10 +18,12 @@ use std::{cmp::Ordering, fs, net::SocketAddrV4, path::Path, pin::Pin, sync::Arc,
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     net::{TcpListener, TcpStream},
-    sync::Semaphore,
+    sync::{Semaphore, oneshot},
     time::{Instant, timeout},
 };
 use tokio_openssl::SslStream;
+
+const LIVE_DIAGNOSTIC_ID: i64 = -1;
 
 pub async fn listener(
     config: &DeviceSettings,
@@ -116,6 +118,8 @@ async fn monitor(
     let mut deadline = HANDSHAKE_TIMEOUT;
     let mut registered = None;
     let mut next_checkin = Instant::now();
+    let mut diagnostic_poll = false;
+    let mut diagnostic_reply: Option<oneshot::Sender<JobResult>> = None;
     loop {
         frame.clear();
         let result = timeout(
@@ -129,9 +133,6 @@ async fn monitor(
             return Ok(());
         }
         let now = Instant::now();
-        if now < next_checkin {
-            return Ok(());
-        }
         let Ok(frame) = std::str::from_utf8(&frame) else {
             return Ok(());
         };
@@ -151,7 +152,7 @@ async fn monitor(
         {
             return Ok(());
         }
-        let (specs, report, vision, modern) = match data {
+        let (specs, mut report, vision, modern) = match data {
             Some(value) if value.get("protocol").is_some() => {
                 let Ok(checkin) = serde_json::from_value::<CheckIn>(value) else {
                     return Ok(());
@@ -169,6 +170,19 @@ async fn monitor(
             }
             data => (data, None, None, false),
         };
+        let live_result = if report.as_ref().is_some_and(|result| result.id == LIVE_DIAGNOSTIC_ID) {
+            let Some(reply) = diagnostic_reply.take() else { return Ok(()) };
+            report.take().map(|result| (reply, result))
+        } else {
+            diagnostic_reply = None;
+            None
+        };
+        if now < next_checkin && live_result.is_none() {
+            return Ok(());
+        }
+        if let Some(specs) = &specs {
+            diagnostic_poll = modern && specs["diagnostic_poll"].as_bool() == Some(true);
+        }
         let specs = specs.map(|value| value.to_string());
         let key = key.to_owned();
         let first = registered.is_none();
@@ -179,19 +193,49 @@ async fn monitor(
                 if !store.check_in(&key, &address, first, specs.as_deref())? {
                     return Ok(None);
                 }
-                if !modern {
-                    return Ok(Some(DEVICE_REPLY.to_vec()));
-                }
-                let job = store.device_job(&key, report, vision)?;
-                let mut message =
-                    serde_json::to_vec(&CheckInReply { job }).context("Encode device reply.")?;
-                message.push(b'\n');
-                Ok(Some(message))
+                let job = if modern { store.device_job(&key, report, vision)? } else { None };
+                let request = if diagnostic_poll && job.is_none() {
+                    store.ready_for_diagnostics(&key)?
+                } else {
+                    None
+                };
+                Ok(Some((job, request)))
             }
         })
         .await?;
-        let Some(reply) = reply else {
+        let Some((mut job, request)) = reply else {
             return Ok(());
+        };
+        if let Some((reply, result)) = live_result {
+            let _ = reply.send(result);
+        }
+        if let Some(request) = request {
+            tokio::select! {
+                biased;
+                // The device is waiting for our reply. An EOF or early frame ends the slot.
+                _ = stream.fill_buf() => return Ok(()),
+                request = timeout(CHECKIN_INTERVAL, request) => {
+                    if let Ok(Ok(request)) = request
+                        && !request.result.is_closed()
+                    {
+                        diagnostic_reply = Some(request.result);
+                        job = Some(DeviceJob {
+                            id: LIVE_DIAGNOSTIC_ID,
+                            action: DeviceAction::Diagnostic { command: request.command },
+                        });
+                    }
+                }
+            }
+        }
+        let reply = if modern {
+            let mut message = serde_json::to_vec(&CheckInReply {
+                job,
+                diagnostic_poll: diagnostic_poll.then_some(true),
+            }).context("Encode device reply.")?;
+            message.push(b'\n');
+            message
+        } else {
+            DEVICE_REPLY.to_vec()
         };
         registered = Some(key);
         next_checkin = now + Duration::from_secs(5);

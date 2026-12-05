@@ -4,23 +4,35 @@ use argon2::{
     Argon2, Params, PasswordHash, PasswordHasher, PasswordVerifier, password_hash::SaltString,
 };
 use c2kit_common::{
-    CHECKIN_INTERVAL, DeviceAction, DeviceJob, JobResult, VisionReport, valid_token,
+    CHECKIN_INTERVAL, DeviceAction, DeviceJob, DiagnosticCommand, JobResult, VisionReport,
+    valid_token,
 };
 use hyper::StatusCode;
 use openssl::{rand::rand_bytes, sha::sha256};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde_json::{Value, json};
 use std::{
+    collections::HashMap,
     fmt::Write,
     path::Path,
     sync::Arc,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, oneshot};
 
 pub const SESSION_AGE: i64 = 8 * 60 * 60;
 
 pub type SharedStore = Arc<Mutex<Store>>;
+
+pub struct LiveDiagnostic {
+    pub command: DiagnosticCommand,
+    pub result: oneshot::Sender<JobResult>,
+}
+
+struct DiagnosticSlot {
+    key_hash: String,
+    sender: oneshot::Sender<LiveDiagnostic>,
+}
 
 pub async fn with_store<T, F>(store: SharedStore, operation: F) -> AppResult<T>
 where
@@ -108,6 +120,7 @@ pub struct Store {
     registrations: RateLimit,
     logins: RateLimit,
     recoveries: RateLimit,
+    diagnostic_slots: HashMap<i64, DiagnosticSlot>,
 }
 
 impl Store {
@@ -212,6 +225,11 @@ impl Store {
                 UPDATE accounts SET device_key = NULL, last_seen = NULL WHERE device_key IS NOT NULL;
             ")?;
         }
+        tx.execute(
+            "UPDATE device_jobs SET state = 'failed', detail = 'Run the diagnostic again while connected.'
+             WHERE state = 'queued' AND json_extract(action, '$.type') = 'diagnostic'",
+            [],
+        )?;
         tx.commit()?;
         Ok(Self {
             db,
@@ -219,6 +237,7 @@ impl Store {
             registrations: RateLimit::default(),
             logins: RateLimit::default(),
             recoveries: RateLimit::default(),
+            diagnostic_slots: HashMap::new(),
         })
     }
 
@@ -394,7 +413,8 @@ impl Store {
                     FROM (SELECT received, payload FROM device_triggers
                           WHERE device_id = d.id ORDER BY id DESC LIMIT 8) AS recent)
             FROM devices d LEFT JOIN device_jobs j ON j.id = (
-                SELECT max(id) FROM device_jobs WHERE device_id = d.id
+                SELECT max(id) FROM device_jobs
+                WHERE device_id = d.id AND json_extract(action, '$.type') != 'diagnostic'
             ) LEFT JOIN device_vision v ON v.device_id = d.id
             WHERE d.username = ?1 ORDER BY d.id
         ",
@@ -486,6 +506,49 @@ impl Store {
         )?)
     }
 
+    pub fn ready_for_diagnostics(
+        &mut self,
+        key: &str,
+    ) -> AppResult<Option<oneshot::Receiver<LiveDiagnostic>>> {
+        let key_hash = token_hash(key);
+        let id = self.db.query_row(
+            "SELECT id FROM devices WHERE key_hash = ?1",
+            [&key_hash],
+            |row| row.get(0),
+        ).optional()?;
+        let Some(id) = id else { return Ok(None) };
+        let (sender, receiver) = oneshot::channel();
+        self.diagnostic_slots.retain(|_, slot| !slot.sender.is_closed());
+        self.diagnostic_slots.insert(id, DiagnosticSlot { key_hash, sender });
+        Ok(Some(receiver))
+    }
+
+    pub fn start_diagnostic(
+        &mut self,
+        username: &str,
+        id: i64,
+        command: DiagnosticCommand,
+    ) -> AppResult<oneshot::Receiver<JobResult>> {
+        let device = self.db.query_row(
+            "SELECT key_hash,
+                    CASE WHEN json_valid(specs) THEN COALESCE(json_extract(specs, '$.diagnostic_poll') = 1, 0) ELSE 0 END
+             FROM devices WHERE username = ?1 AND id = ?2",
+            params![username, id],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?)),
+        ).optional()?;
+        let (key_hash, supported) = device.ok_or(AppError::Rejected(StatusCode::NOT_FOUND, "Device not found."))?;
+        if !supported {
+            return Err(AppError::Rejected(StatusCode::CONFLICT, "Update the device firmware to use live diagnostics."));
+        }
+        let unavailable = || AppError::Rejected(StatusCode::CONFLICT, "The device is offline or busy.");
+        let slot = self.diagnostic_slots.remove(&id)
+            .filter(|slot| slot.key_hash == key_hash)
+            .ok_or_else(unavailable)?;
+        let (result, receiver) = oneshot::channel();
+        slot.sender.send(LiveDiagnostic { command, result }).map_err(|_| unavailable())?;
+        Ok(receiver)
+    }
+
     pub fn queue_job(&self, username: &str, id: i64, action: &DeviceAction) -> AppResult<()> {
         let owned = self.db.query_row(
             "SELECT EXISTS (
@@ -563,13 +626,13 @@ impl Store {
         if let Some(report) = report {
             let state = if report.success { "complete" } else { "failed" };
             self.db.execute(
-                "UPDATE device_jobs SET state = ?1, detail = ?2
+                "UPDATE device_jobs SET state = ?1, detail = substr(?2, 1, 160)
                 WHERE id = ?3 AND device_id = ?4 AND state = 'queued'",
                 params![
                     state,
-                    report.detail.chars().take(160).collect::<String>(),
+                    report.detail,
                     report.id,
-                    device_id
+                    device_id,
                 ],
             )?;
         }
@@ -585,10 +648,8 @@ impl Store {
         let Some((id, action)) = row else {
             return Ok(None);
         };
-        Ok(Some(DeviceJob {
-            id,
-            action: serde_json::from_str(&action).context("Decode queued action.")?,
-        }))
+        let action = serde_json::from_str(&action).context("Decode queued action.")?;
+        Ok(Some(DeviceJob { id, action }))
     }
 
     pub fn check_in(

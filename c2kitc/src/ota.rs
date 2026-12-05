@@ -267,6 +267,13 @@ async fn handle(request: Request<Incoming>) -> Result<Response<Full<Bytes>>, Inf
                 include_str!("setup.html").into(),
             ));
         }
+        (&Method::GET, "/password") => {
+            return Ok(response(
+                StatusCode::OK,
+                "text/html; charset=utf-8",
+                include_str!("password.html").into(),
+            ));
+        }
         (&Method::GET, "/dashboard-link.js") => {
             return Ok(response(
                 StatusCode::OK,
@@ -330,6 +337,10 @@ async fn handle(request: Request<Incoming>) -> Result<Response<Full<Bytes>>, Inf
                 StatusCode::OK,
                 "Settings saved. The device will check in when it can reach c2kitd.".into(),
             ),
+            Err((status, error)) => (status, error.to_string()),
+        },
+        (&Method::POST, "/password") => match change_root_password(request).await {
+            Ok(()) => (StatusCode::OK, "Root password updated.".into()),
             Err((status, error)) => (status, error.to_string()),
         },
         (&Method::POST, "/update") => match upload(request).await {
@@ -412,20 +423,27 @@ async fn read_json<T: serde::de::DeserializeOwned>(
     })
 }
 
-async fn provision_device(request: Request<Incoming>) -> Result<(), (StatusCode, anyhow::Error)> {
-    if request
-        .headers()
-        .get(header::ORIGIN)
-        .and_then(|value| value.to_str().ok())
-        != Some("http://192.168.77.1:8080")
+async fn read_local_form<T: serde::de::DeserializeOwned>(
+    request: Request<Incoming>,
+    limit: usize,
+) -> Result<T, (StatusCode, anyhow::Error)> {
+    if !local_host(&request)
+        || !request
+            .headers()
+            .get(header::ORIGIN)
+            .is_some_and(|origin| origin == "http://192.168.77.1:8080")
     {
         return Err((
             StatusCode::FORBIDDEN,
-            anyhow::anyhow!("Open setup directly on the device’s USB page."),
+            anyhow::anyhow!("Open the page directly on the device over USB."),
         ));
     }
+    read_json(request, limit).await
+}
+
+async fn provision_device(request: Request<Incoming>) -> Result<(), (StatusCode, anyhow::Error)> {
     let bad_request = |error| (StatusCode::BAD_REQUEST, error);
-    let setup = read_json(request, 32 * 1024).await?;
+    let setup = read_local_form(request, 32 * 1024).await?;
     tokio::task::spawn_blocking(move || crate::provision::install(setup))
         .await
         .map_err(|_| {
@@ -435,6 +453,19 @@ async fn provision_device(request: Request<Incoming>) -> Result<(), (StatusCode,
             )
         })?
         .map_err(bad_request)
+}
+
+async fn change_root_password(request: Request<Incoming>) -> Result<(), (StatusCode, anyhow::Error)> {
+    let change = read_local_form(request, 2048).await?;
+    tokio::task::spawn_blocking(move || crate::provision::change_password(change))
+        .await
+        .map_err(|_| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                anyhow::anyhow!("Could not change the root password."),
+            )
+        })?
+        .map_err(|error| (StatusCode::BAD_REQUEST, error))
 }
 
 async fn upload(request: Request<Incoming>) -> Result<(), (StatusCode, anyhow::Error)> {

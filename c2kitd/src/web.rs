@@ -5,7 +5,7 @@ use crate::{
 };
 use anyhow::{Context, Result, bail, ensure};
 use c2kit_common::{
-    DeviceAction, DeviceProvision, VisionSettings, parse_port, valid_device_host,
+    DIAGNOSTIC_OUTPUT_LIMIT, DeviceAction, DeviceProvision, VisionSettings, parse_port, valid_device_host,
     valid_firmware_repo, valid_release,
 };
 use http_body_util::{BodyExt, Full, LengthLimitError, Limited};
@@ -330,6 +330,27 @@ impl Dashboard {
                 Ok(no_content())
             })
             .await;
+        }
+        if path == "/api/device/diagnostic" {
+            let reply = with_store(self.store.clone(), move |store| {
+                let username = store.account(&token, "Sign in to run device diagnostics.")?;
+                let id = device_id(&data["id"])?;
+                let command = serde_json::from_value(data["command"].clone()).map_err(|_| {
+                    AppError::Rejected(
+                        StatusCode::BAD_REQUEST,
+                        "Choose uptime, free, df, ip addr, or uname.",
+                    )
+                })?;
+                store.start_diagnostic(&username, id, command)
+            })
+            .await?;
+            let result = timeout(Duration::from_secs(7), reply).await
+                .map_err(|_| AppError::Rejected(StatusCode::GATEWAY_TIMEOUT, "The device did not return output in time."))?
+                .map_err(|_| AppError::Rejected(StatusCode::SERVICE_UNAVAILABLE, "The device connection closed."))?;
+            return Ok(json_reply(StatusCode::OK, json!({
+                "success": result.success,
+                "output": result.detail.chars().take(DIAGNOSTIC_OUTPUT_LIMIT).collect::<String>(),
+            })));
         }
         with_store(self.store.clone(), move |store| {
             post(store, &path, &data, &token, secure)

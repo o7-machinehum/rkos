@@ -33,11 +33,6 @@ pre { max-height: 12rem; overflow: auto; white-space: pre-wrap; }
   <label for="current">Current root password</label>
   <input id="current" type="password" autocomplete="current-password" maxlength="128" aria-describedby="current-password-help">
   <small id="current-password-help">On a new device, the current root password is empty.</small>
-  <label for="password">New root password (optional)</label>
-  <input id="password" type="password" autocomplete="new-password" minlength="8" maxlength="128" aria-describedby="new-password-help">
-  <small id="new-password-help">Leave this blank to keep the current password. If you set a new one, save it somewhere safe. We can’t recover it.</small>
-  <label for="confirmation">Verify new root password</label>
-  <input id="confirmation" type="password" autocomplete="new-password" maxlength="128">
   <button>Link device</button>
 </form>
 <p id="status" role="status"></p>
@@ -46,8 +41,6 @@ pre { max-height: 12rem; overflow: auto; white-space: pre-wrap; }
 const form = document.querySelector('#setup');
 const status = document.querySelector('#status');
 const button = form.querySelector('button');
-const password = document.querySelector('#password');
-const confirmation = document.querySelector('#confirmation');
 let bundle;
 const linked = connectDashboard('setup', (data, origin) => {
   if (typeof data?.device_key !== 'string' || typeof data.server !== 'string' ||
@@ -67,15 +60,9 @@ const linked = connectDashboard('setup', (data, origin) => {
   document.querySelector('#firmware-repository').textContent = bundle.firmware_repo ?? 'None configured';
   form.hidden = false;
 });
-form.addEventListener('input', () => confirmation.setCustomValidity(''));
 form.addEventListener('submit', async event => {
   event.preventDefault();
   if (!bundle) return;
-  if (password.value !== confirmation.value) {
-    confirmation.setCustomValidity('The new passwords must match.');
-    confirmation.reportValidity();
-    return;
-  }
   button.disabled = true;
   status.textContent = '';
   try {
@@ -84,7 +71,6 @@ form.addEventListener('submit', async event => {
       body: JSON.stringify({
         bundle,
         current_password: document.querySelector('#current').value,
-        new_password: password.value,
       }),
     });
     status.textContent = await response.text();

@@ -18,6 +18,12 @@ const cocoLabels = (
   "book|clock|vase|scissors|teddy bear|hair drier|toothbrush"
 ).split("|");
 const modelForm = byId("model-form");
+const diagnosticForm = byId("diagnostic-form");
+const diagnosticInput = diagnosticForm.elements.command;
+const diagnosticCommands = ["uptime", "free", "df", "ip addr", "uname"];
+const diagnosticTranscripts = new Map();
+let diagnosticHistoryIndex = null;
+let diagnosticDraft = "";
 cocoLabels.forEach((label, id) => modelForm.elements.trigger.add(new Option(label, id)));
 modelForm.addEventListener("input", () => { modelDraftDevice = selectedDevice; });
 
@@ -41,6 +47,8 @@ function show(next) {
   if (next !== "recovery-key") byId("recovery-key-value").value = "";
   if (!signedIn) {
     devices = [];
+    diagnosticTranscripts.clear();
+    clearDiagnosticInput();
     selectedDevice = enrollmentDevice = modelDraftDevice = undefined;
     byId("device-list").replaceChildren();
     byId("enrollment-key").value = "";
@@ -84,18 +92,20 @@ function renderSelection() {
   if (!device) return;
 
   const { specs } = device;
+  const memoryMiB = specs.memoryBytes / 1024 ** 2;
+  const memoryInGiB = memoryMiB >= 1024;
   const fields = {
     host: deviceName(device),
     status: device.online ? "Online" : device.lastSeen ? "Offline" : "Waiting for check-in",
-    connected: dateText(device.connectedAt),
     "last-seen": dateText(device.lastSeen),
     address: device.address,
     system: specs.system,
     kernel: specs.kernel,
     architecture: specs.architecture,
     cpus: Number.isSafeInteger(specs.cpus) && specs.cpus > 0 ? String(specs.cpus) : "",
-    memory: Number.isFinite(specs.memoryBytes) && specs.memoryBytes > 0
-      ? (specs.memoryBytes / 1024 ** 3).toLocaleString(undefined, { maximumFractionDigits: 1 }) + " GiB"
+    memory: Number.isFinite(memoryMiB) && memoryMiB > 0
+      ? (memoryInGiB ? memoryMiB / 1024 : memoryMiB).toLocaleString(undefined, { maximumFractionDigits: 1 })
+        + (memoryInGiB ? " GiB" : " MiB")
       : "",
   };
   for (const [field, value] of Object.entries(fields)) {
@@ -106,7 +116,66 @@ function renderSelection() {
   byId("firmware-state").textContent = device.jobType === "firmware" ? jobMessage : "";
   byId("queue-firmware").disabled = device.jobState === "queued";
   renderModels(device, jobMessage);
+  renderDiagnostics(device);
 }
+
+function renderDiagnostics(device) {
+  const supported = device.specs.diagnostic_poll === true;
+  byId("diagnostic-terminal").hidden = !supported;
+  diagnosticInput.disabled = !device.online;
+  byId("diagnostic-status").textContent = !supported ? "Update the device firmware to use live diagnostics."
+    : !device.online ? "The device is offline." : "";
+  if (!supported) return;
+
+  const transcript = diagnosticTranscript(device.id);
+  const lines = transcript.entries.map(({ command, output }) => `$ ${command}\n${output}`);
+  if (transcript.request) lines.push(`$ ${transcript.request}\nRunning…`);
+  const output = byId("diagnostic-output");
+  const text = lines.join("\n\n") || `Commands: ${diagnosticCommands.join(", ")}`;
+  if (output.textContent !== text) {
+    output.textContent = text;
+    output.scrollTop = output.scrollHeight;
+  }
+}
+
+function diagnosticTranscript(id) {
+  if (!diagnosticTranscripts.has(id)) {
+    diagnosticTranscripts.set(id, { entries: [], request: null });
+  }
+  return diagnosticTranscripts.get(id);
+}
+
+function clearDiagnosticInput() {
+  diagnosticHistoryIndex = null;
+  diagnosticDraft = "";
+  diagnosticInput.value = "";
+}
+
+diagnosticInput.addEventListener("input", () => {
+  diagnosticHistoryIndex = null;
+});
+diagnosticInput.addEventListener("keydown", (event) => {
+  if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
+  const history = diagnosticTranscripts.get(selectedDevice)?.entries;
+  if (!history?.length || (event.key === "ArrowDown" && diagnosticHistoryIndex === null)) return;
+  event.preventDefault();
+  if (diagnosticHistoryIndex === null) {
+    diagnosticDraft = diagnosticInput.value;
+    diagnosticHistoryIndex = history.length;
+  }
+  if (event.key === "ArrowUp") {
+    diagnosticHistoryIndex = Math.max(0, diagnosticHistoryIndex - 1);
+  } else {
+    diagnosticHistoryIndex++;
+  }
+  if (diagnosticHistoryIndex >= history.length) {
+    diagnosticInput.value = diagnosticDraft;
+    diagnosticHistoryIndex = null;
+  } else {
+    diagnosticInput.value = history[diagnosticHistoryIndex].command;
+  }
+  diagnosticInput.setSelectionRange(diagnosticInput.value.length, diagnosticInput.value.length);
+});
 
 const deviceTabs = [...byId("device-tabs").querySelectorAll('[role="tab"]')];
 
@@ -117,6 +186,12 @@ function selectDeviceTab(activeTab) {
     tab.tabIndex = active ? 0 : -1;
     byId(tab.getAttribute("aria-controls")).hidden = !active;
   }
+  const url = new URL(location.href);
+  url.hash = selectedDevice === undefined ? "" : new URLSearchParams({
+    device: selectedDevice,
+    tab: activeTab.id === "local-tab" ? "local" : "cloud",
+  });
+  if (url.href !== location.href) window.history.replaceState(null, "", url);
 }
 
 for (const tab of deviceTabs) {
@@ -189,7 +264,10 @@ function renderDevices(data) {
     enrollmentDevice = undefined;
     byId("enrollment-key").value = "";
   }
-  if (!devices.some(({ id }) => id === selectedDevice)) selectedDevice = undefined;
+  if (selectedDevice !== undefined && !devices.some(({ id }) => id === selectedDevice)) {
+    selectedDevice = undefined;
+    selectDeviceTab(byId("cloud-tab"));
+  }
   renderSelection();
 }
 
@@ -198,7 +276,15 @@ async function refresh() {
   try {
     const data = await request("/api/device");
     if (id !== refreshId) return;
-    if (page !== signedInPage) show(signedInPage);
+    if (page !== signedInPage) {
+      show(signedInPage);
+      if (page === "dashboard") {
+        const params = new URLSearchParams(location.hash.slice(1));
+        selectedDevice = data.devices.find(({ id }) => String(id) === params.get("device"))?.id;
+        selectDeviceTab(byId(selectedDevice !== undefined && params.get("tab") === "local"
+          ? "local-tab" : "cloud-tab"));
+      }
+    }
     renderDevices(data);
   } catch (error) {
     if (id !== refreshId) return;
@@ -287,6 +373,36 @@ onSubmit("firmware-form", async (data) => {
   await refresh();
   if (selectedDevice === id) notify("Firmware update queued.");
 });
+diagnosticForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const device = devices.find((item) => item.id === selectedDevice);
+  if (!device?.online || device.specs.diagnostic_poll !== true) return;
+  const transcript = diagnosticTranscript(device.id);
+  if (transcript.request) {
+    notify("A diagnostic is already running.", true);
+    return;
+  }
+  const command = diagnosticInput.value.trim();
+  if (!diagnosticCommands.includes(command)) {
+    notify(`Choose one of: ${diagnosticCommands.join(", ")}.`, true);
+    return;
+  }
+  notify();
+  transcript.request = command;
+  clearDiagnosticInput();
+  renderDiagnostics(device);
+  let output;
+  try {
+    const result = await request("/api/device/diagnostic", { id: device.id, command });
+    output = result.output.trimEnd() || (result.success ? "No output." : "The diagnostic failed.");
+  } catch (error) {
+    output = error.message;
+  }
+  transcript.entries.push({ command, output });
+  if (transcript.entries.length > 12) transcript.entries.shift();
+  transcript.request = null;
+  if (selectedDevice === device.id) renderSelection();
+});
 modelForm.addEventListener("submit", async (event) => {
   event.preventDefault();
   const id = selectedDevice;
@@ -351,6 +467,7 @@ function handoffToDevice(path, action, load, prompt) {
         }
       } else if (payload && event.data === `c2kit:${action}:complete`) {
         finish();
+        if (action === "setup") tab.close();
       }
     }
 
@@ -396,9 +513,10 @@ byId("device-list").addEventListener("click", async (event) => {
   if (button.classList.contains("select-device")) {
     if (selectedDevice !== id) {
       modelDraftDevice = undefined;
+      clearDiagnosticInput();
+      selectedDevice = id;
       selectDeviceTab(byId("cloud-tab"));
     }
-    selectedDevice = id;
     renderSelection();
     return;
   }
@@ -424,6 +542,7 @@ onClick("rename-device", async () => {
 onClick("add-device", async () => {
   const data = await request("/api/device/key", {});
   if (page !== "dashboard") return;
+  clearDiagnosticInput();
   selectedDevice = enrollmentDevice = data.id;
   byId("enrollment-key").value = data.key;
   selectDeviceTab(byId("local-tab"));

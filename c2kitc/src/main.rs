@@ -28,6 +28,7 @@ use tokio::{
 };
 use tokio_openssl::SslStream;
 
+mod diagnostics;
 mod network_ota;
 mod ota;
 mod provision;
@@ -60,6 +61,8 @@ fn device_specs() -> Value {
         "architecture": host.as_ref().map(|host| text(&host.machine)).unwrap_or_default(),
         "cpus": unsafe { libc::sysconf(libc::_SC_NPROCESSORS_ONLN) },
         "memoryBytes": memory_bytes,
+        "diagnostics": true,
+        "diagnostic_poll": true,
     })
 }
 
@@ -139,9 +142,19 @@ async fn monitor(stream: SslStream<TcpStream>, config: &Settings) -> Result<()> 
         }
     };
     loop {
+        let long_poll = reply.diagnostic_poll == Some(true)
+            && reply.job.as_ref().is_none_or(|job| matches!(job.action, DeviceAction::Diagnostic { .. }));
         report = None;
         if let Some(job) = reply.job {
             match job.action {
+                DeviceAction::Diagnostic { command } => {
+                    let result = diagnostics::run(command).await;
+                    report = Some(JobResult {
+                        id: job.id,
+                        success: result.is_ok(),
+                        detail: result.unwrap_or_else(|error| error.to_string()),
+                    });
+                }
                 DeviceAction::Vision { settings } => {
                     let applied = vision::configure(settings).await;
                     report = Some(JobResult {
@@ -180,7 +193,9 @@ async fn monitor(stream: SslStream<TcpStream>, config: &Settings) -> Result<()> 
                 }
             }
         }
-        sleep(CHECKIN_INTERVAL).await;
+        if !long_poll {
+            sleep(CHECKIN_INTERVAL).await;
+        }
         let frame = serde_json::to_string(&CheckIn {
             protocol: DEVICE_PROTOCOL,
             specs: None,

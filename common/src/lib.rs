@@ -12,6 +12,7 @@ pub const CHECKIN_INTERVAL: Duration = Duration::from_secs(15);
 pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 pub const DEVICE_PROTOCOL: u8 = 2;
 pub const VISION_TRIGGER_LIMIT: usize = 24;
+pub const DIAGNOSTIC_OUTPUT_LIMIT: usize = 1024;
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -29,6 +30,8 @@ pub struct CheckIn {
 #[serde(deny_unknown_fields)]
 pub struct CheckInReply {
     pub job: Option<DeviceJob>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diagnostic_poll: Option<bool>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -49,6 +52,43 @@ pub enum DeviceAction {
     Vision {
         settings: VisionSettings,
     },
+    Diagnostic {
+        command: DiagnosticCommand,
+    },
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DiagnosticCommand {
+    Uptime,
+    Free,
+    Df,
+    #[serde(rename = "ip addr")]
+    IpAddress,
+    Uname,
+}
+
+#[cfg(test)]
+mod diagnostics_tests {
+    use super::DeviceAction;
+    use serde_json::{from_value, json};
+
+    #[test]
+    fn accepts_only_fixed_diagnostics() {
+        for command in ["uptime", "free", "df", "ip addr", "uname"] {
+            assert!(from_value::<DeviceAction>(json!({
+                "type": "diagnostic", "command": command
+            })).is_ok());
+        }
+        for command in ["sh", "df /etc", "uptime; uname", "ip addr show"] {
+            assert!(from_value::<DeviceAction>(json!({
+                "type": "diagnostic", "command": command
+            })).is_err());
+        }
+        assert!(from_value::<DeviceAction>(json!({
+            "type": "diagnostic", "command": "df", "args": ["/etc"]
+        })).is_err());
+    }
 }
 
 #[derive(Clone, Copy, Default, Deserialize, Eq, PartialEq, Serialize)]

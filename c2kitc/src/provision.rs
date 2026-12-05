@@ -16,13 +16,19 @@ use tokio::sync::Notify;
 
 pub static CONFIG_CHANGED: Notify = Notify::const_new();
 pub const CONFIG: &str = "/config";
+const SHADOW: &str = "/etc/shadow";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Setup {
     pub bundle: DeviceProvision,
     pub current_password: String,
-    #[serde(default)]
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PasswordChange {
+    pub current_password: String,
     pub new_password: String,
 }
 
@@ -102,6 +108,27 @@ pub fn persistent_directory() -> Result<File> {
     Ok(directory)
 }
 
+fn lock_settings() -> Result<File> {
+    let directory = persistent_directory()?;
+    // Share the lock used by the local passwd wrapper.
+    ensure!(
+        unsafe { libc::flock(directory.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0,
+        "Another password or settings change is in progress."
+    );
+    Ok(directory)
+}
+
+fn root_entry(contents: &str) -> Result<(&str, &str, &str)> {
+    let root = contents
+        .lines()
+        .find(|line| line.starts_with("root:"))
+        .context("Could not find the local root account.")?;
+    let (hash, rest) = root[5..]
+        .split_once(':')
+        .context("Invalid root password entry.")?;
+    Ok((root, hash, rest))
+}
+
 pub fn install(setup: Setup) -> Result<()> {
     ensure!(
         valid_device_host(&setup.bundle.server) && valid_token(setup.bundle.device_key.as_bytes()),
@@ -122,39 +149,30 @@ pub fn install(setup: Setup) -> Result<()> {
             "The setup data has an invalid TLS certificate chain."
         );
     }
-    ensure!(
-        setup.new_password.is_empty() || setup.new_password.chars().take(8).count() == 8,
-        "Use a root password of at least eight characters."
-    );
-
-    let config = Path::new(CONFIG);
-    let directory = persistent_directory()?;
-    // Share the lock used by the local passwd wrapper.
-    ensure!(
-        unsafe { libc::flock(directory.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0,
-        "Another password or settings change is in progress."
-    );
-    let shadow = Path::new("/etc/shadow");
-    let contents = fs::read_to_string(shadow)?;
-    let root = contents
-        .lines()
-        .find(|line| line.starts_with("root:"))
-        .context("Could not find the local root account.")?;
-    let (previous, rest) = root[5..]
-        .split_once(':')
-        .context("Invalid root password entry.")?;
+    let _lock = lock_settings()?;
+    let contents = fs::read_to_string(SHADOW)?;
+    let (_, previous, _) = root_entry(&contents)?;
     verify_password(&setup.current_password, previous)?;
     let config_toml = setup.bundle.to_toml()?;
-    if !setup.new_password.is_empty() {
-        let replacement = hash_password(&setup.new_password, None)?;
-        let next_shadow = contents.replacen(root, &format!("root:{replacement}:{rest}"), 1);
-        replace_file(
-            &config.join("root-password"),
-            format!("{replacement}\n").as_bytes(),
-        )?;
-        replace_file(shadow, next_shadow.as_bytes())?;
-    }
-    replace_file(&config.join("c2kitc.toml"), config_toml.as_bytes())?;
+    replace_file(&Path::new(CONFIG).join("c2kitc.toml"), config_toml.as_bytes())?;
     CONFIG_CHANGED.notify_one();
     Ok(())
+}
+
+pub fn change_password(change: PasswordChange) -> Result<()> {
+    ensure!(
+        change.new_password.chars().take(8).count() == 8,
+        "Use a root password of at least eight characters."
+    );
+    let _lock = lock_settings()?;
+    let contents = fs::read_to_string(SHADOW)?;
+    let (root, previous, rest) = root_entry(&contents)?;
+    verify_password(&change.current_password, previous)?;
+    let replacement = hash_password(&change.new_password, None)?;
+    let next_shadow = contents.replacen(root, &format!("root:{replacement}:{rest}"), 1);
+    replace_file(
+        &Path::new(CONFIG).join("root-password"),
+        format!("{replacement}\n").as_bytes(),
+    )?;
+    replace_file(Path::new(SHADOW), next_shadow.as_bytes())
 }
