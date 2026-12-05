@@ -131,7 +131,7 @@
                 </dl>
               </section>
             </div>
-            <section class="settings-section" aria-labelledby="cloud-firmware-heading">
+            <section class="settings-section" aria-labelledby="cloud-firmware-heading" data-requires-online hidden>
               <h3 id="cloud-firmware-heading">Firmware update</h3>
               <p>Queue a GitHub release for the device to install on its next check-in.</p>
               <form id="firmware-form" class="settings-form">
@@ -142,7 +142,7 @@
               </form>
               <p id="firmware-state" role="status"></p>
             </section>
-            <section id="models-panel" class="settings-section" aria-labelledby="models-heading">
+            <section id="models-panel" class="settings-section" aria-labelledby="models-heading" data-requires-online hidden>
               <h3 id="models-heading">Models</h3>
               <p id="model-status"></p>
               <form id="model-form" class="settings-form" hidden>
@@ -155,7 +155,7 @@
               <ul id="model-detections"></ul>
               <ul id="model-triggers" aria-label="Recent detection triggers"></ul>
             </section>
-            <section class="settings-section" aria-labelledby="diagnostics-heading">
+            <section class="settings-section" aria-labelledby="diagnostics-heading" data-requires-online hidden>
               <h3 id="diagnostics-heading">Diagnostics</h3>
               <p id="diagnostic-status" role="status"></p>
               <div id="diagnostic-terminal" class="diagnostic-terminal" hidden>

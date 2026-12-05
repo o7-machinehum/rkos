@@ -89,7 +89,11 @@ function renderSelection() {
   byId("device-info").hidden = !device;
   if (!device) return;
 
-  byId("provision-note").hidden = Boolean(device.lastSeen);
+  const hasCheckedIn = Boolean(device.lastSeen);
+  byId("provision-note").hidden = hasCheckedIn;
+  for (const section of byId("cloud-panel").querySelectorAll("[data-requires-online]")) {
+    section.hidden = !device.online;
+  }
   const { specs } = device;
   const memoryMiB = specs.memoryBytes / 1024 ** 2;
   const memoryInGiB = memoryMiB >= 1024;
