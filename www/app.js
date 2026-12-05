@@ -91,6 +91,7 @@ function renderSelection() {
   byId("enrollment").hidden = !device || enrollmentDevice !== device.id;
   if (!device) return;
 
+  byId("provision-note").hidden = Boolean(device.lastSeen);
   const { specs } = device;
   const memoryMiB = specs.memoryBytes / 1024 ** 2;
   const memoryInGiB = memoryMiB >= 1024;
@@ -545,7 +546,7 @@ onClick("add-device", async () => {
   clearDiagnosticInput();
   selectedDevice = enrollmentDevice = data.id;
   byId("enrollment-key").value = data.key;
-  selectDeviceTab(byId("local-tab"));
+  selectDeviceTab(byId("cloud-tab"));
   await refresh();
 });
 

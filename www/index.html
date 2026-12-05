@@ -100,10 +100,25 @@
             <button id="local-tab" type="button" role="tab" aria-controls="local-panel" aria-selected="false" tabindex="-1"
                     title="These options require a USB connection to the device.">Local</button>
             <button id="cloud-tab" type="button" role="tab" aria-controls="cloud-panel" aria-selected="true"
-                    title="These options work over the internet.">Cloud</button>
+                    title="Provision over USB, then manage the device over the internet.">Cloud</button>
           </div>
 
           <div id="cloud-panel" class="settings-panel" role="tabpanel" aria-labelledby="cloud-tab" tabindex="0">
+            <section class="settings-section" aria-labelledby="provision-heading">
+              <div class="settings-row">
+                <h3 id="provision-heading">Provisioning</h3>
+                <button id="provision-selected-device" class="settings-action" type="button">Provision over USB</button>
+              </div>
+              <p id="provision-note" hidden>Provision this device over USB before using Cloud features.</p>
+              <div id="enrollment" hidden>
+                <label for="enrollment-key">Device key for manual setup</label>
+                <div class="input-row">
+                  <input id="enrollment-key" class="mono" readonly spellcheck="false">
+                  <button id="copy-key" class="settings-action" type="button">Copy</button>
+                </div>
+                <p>Save this key as <code>device_key</code> in the device’s <code>/etc/c2kitc.toml</code> config file.</p>
+              </div>
+            </section>
             <div class="settings-overview">
               <section class="settings-section" aria-labelledby="connection-heading">
                 <h3 id="connection-heading">Connection</h3>
@@ -163,20 +178,6 @@
           </div>
 
           <div id="local-panel" class="settings-panel" role="tabpanel" aria-labelledby="local-tab" hidden>
-            <section class="settings-section" aria-labelledby="provision-heading">
-              <div class="settings-row">
-                <h3 id="provision-heading">Provisioning</h3>
-                <button id="provision-selected-device" class="settings-action" type="button">Provision over USB</button>
-              </div>
-              <div id="enrollment" hidden>
-                <label for="enrollment-key">Device key for manual setup</label>
-                <div class="input-row">
-                  <input id="enrollment-key" class="mono" readonly spellcheck="false">
-                  <button id="copy-key" class="settings-action" type="button">Copy</button>
-                </div>
-                <p>Save this key as <code>device_key</code> in the device’s <code>/etc/c2kitc.toml</code> config file.</p>
-              </div>
-            </section>
             <section class="settings-section settings-row" aria-labelledby="root-password-heading">
               <h3 id="root-password-heading">Root password</h3>
               <a class="settings-action" href="http://192.168.77.1:8080/password" target="_blank" rel="noopener">Change root password</a>
