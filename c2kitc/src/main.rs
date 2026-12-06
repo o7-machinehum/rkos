@@ -149,7 +149,7 @@ async fn monitor(stream: SslStream<TcpStream>, config: &Settings) -> Result<()> 
         if let Some(job) = reply.job {
             match job.action {
                 DeviceAction::Diagnostic { command } => {
-                    let result = diagnostics::run(command).await;
+                    let result = diagnostics::run(&command).await;
                     report = Some(JobResult {
                         id: job.id,
                         success: result.is_ok(),

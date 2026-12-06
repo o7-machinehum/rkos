@@ -1,26 +1,27 @@
-use anyhow::{Context, Result, ensure};
-use c2kit_common::{DIAGNOSTIC_OUTPUT_LIMIT, DiagnosticCommand};
+use anyhow::{Context, Result, bail, ensure};
+use c2kit_common::DIAGNOSTIC_OUTPUT_LIMIT;
 use std::{process::Stdio, time::Duration};
 use tokio::{io::AsyncReadExt, process::Command, time::timeout};
 
-pub async fn run(command: DiagnosticCommand) -> Result<String> {
-    timeout(Duration::from_secs(3), collect(command))
+pub async fn run(command: &str) -> Result<String> {
+    let (program, args): (&str, &[&str]) = match command {
+        "uptime" => ("uptime", &[]),
+        "free" => ("free", &["-h"]),
+        "df" => ("df", &["-h", "/", "/config"]),
+        "ip addr" => ("ip", &["addr", "show"]),
+        "uname" => ("uname", &["-a"]),
+        _ => bail!("Unsupported diagnostic command."),
+    };
+    timeout(Duration::from_secs(3), collect(program, args))
         .await
         .context("The diagnostic timed out.")?
 }
 
-async fn collect(command: DiagnosticCommand) -> Result<String> {
-    let args: &[&str] = match command {
-        DiagnosticCommand::Uptime => &["uptime"],
-        DiagnosticCommand::Free => &["free", "-h"],
-        DiagnosticCommand::Df => &["df", "-h", "/", "/config"],
-        DiagnosticCommand::IpAddress => &["ip", "addr", "show"],
-        DiagnosticCommand::Uname => &["uname", "-a"],
-    };
-
-    let mut child = Command::new("/bin/busybox")
+async fn collect(program: &str, args: &[&str]) -> Result<String> {
+    let mut child = Command::new(program)
         .args(args)
         .env_clear()
+        .env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin")
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .stdout(Stdio::piped())
@@ -60,4 +61,21 @@ async fn collect(command: DiagnosticCommand) -> Result<String> {
     }
 
     Ok(text)
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn runs_an_allowlisted_system_executable() {
+    assert!(!run("uname").await.unwrap().is_empty());
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn rejects_commands_outside_the_allowlist() {
+    for command in ["sh", "df /etc", "uptime; uname", "ip addr show", "uname\n"] {
+        assert_eq!(
+            run(command).await.unwrap_err().to_string(),
+            "Unsupported diagnostic command."
+        );
+    }
 }

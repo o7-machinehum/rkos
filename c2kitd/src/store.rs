@@ -7,7 +7,7 @@ use argon2::{
     Argon2, Params, PasswordHash, PasswordHasher, PasswordVerifier, password_hash::SaltString,
 };
 use c2kit_common::{
-    CHECKIN_INTERVAL, DeviceAction, DeviceJob, DiagnosticCommand, JobResult, VisionReport,
+    CHECKIN_INTERVAL, DeviceAction, DeviceJob, JobResult, VisionReport,
     valid_token,
 };
 use hyper::StatusCode;
@@ -64,7 +64,7 @@ fn email_address(address: &str) -> AppResult<&str> {
 pub type SharedStore = Arc<Mutex<Store>>;
 
 pub struct LiveDiagnostic {
-    pub command: DiagnosticCommand,
+    pub command: String,
     pub result: oneshot::Sender<JobResult>,
 }
 
@@ -590,7 +590,7 @@ impl Store {
         &mut self,
         username: &str,
         id: i64,
-        command: DiagnosticCommand,
+        command: String,
     ) -> AppResult<oneshot::Receiver<JobResult>> {
         let device = self.db.query_row(
             "SELECT key_hash,

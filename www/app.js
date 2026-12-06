@@ -19,7 +19,6 @@ const cocoLabels = (
 const modelForm = byId("model-form");
 const diagnosticForm = byId("diagnostic-form");
 const diagnosticInput = diagnosticForm.elements.command;
-const diagnosticCommands = ["uptime", "free", "df", "ip addr", "uname"];
 const diagnosticTranscripts = new Map();
 let diagnosticHistoryIndex = null;
 let diagnosticDraft = "";
@@ -147,7 +146,7 @@ function renderDiagnostics(device) {
   const lines = transcript.entries.map(({ command, output }) => `$ ${command}\n${output}`);
   if (transcript.request) lines.push(`$ ${transcript.request}\nRunning…`);
   const output = byId("diagnostic-output");
-  const text = lines.join("\n\n") || `Commands: ${diagnosticCommands.join(", ")}`;
+  const text = lines.join("\n\n");
   if (output.textContent !== text) {
     output.textContent = text;
     output.scrollTop = output.scrollHeight;
@@ -413,10 +412,7 @@ diagnosticForm.addEventListener("submit", async (event) => {
     return;
   }
   const command = diagnosticInput.value.trim();
-  if (!diagnosticCommands.includes(command)) {
-    notify(`Choose one of: ${diagnosticCommands.join(", ")}.`, true);
-    return;
-  }
+  if (!command) return;
   notify();
   transcript.request = command;
   clearDiagnosticInput();

@@ -53,42 +53,8 @@ pub enum DeviceAction {
         settings: VisionSettings,
     },
     Diagnostic {
-        command: DiagnosticCommand,
+        command: String,
     },
-}
-
-#[derive(Clone, Copy, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum DiagnosticCommand {
-    Uptime,
-    Free,
-    Df,
-    #[serde(rename = "ip addr")]
-    IpAddress,
-    Uname,
-}
-
-#[cfg(test)]
-mod diagnostics_tests {
-    use super::DeviceAction;
-    use serde_json::{from_value, json};
-
-    #[test]
-    fn accepts_only_fixed_diagnostics() {
-        for command in ["uptime", "free", "df", "ip addr", "uname"] {
-            assert!(from_value::<DeviceAction>(json!({
-                "type": "diagnostic", "command": command
-            })).is_ok());
-        }
-        for command in ["sh", "df /etc", "uptime; uname", "ip addr show"] {
-            assert!(from_value::<DeviceAction>(json!({
-                "type": "diagnostic", "command": command
-            })).is_err());
-        }
-        assert!(from_value::<DeviceAction>(json!({
-            "type": "diagnostic", "command": "df", "args": ["/etc"]
-        })).is_err());
-    }
 }
 
 #[derive(Clone, Copy, Default, Deserialize, Eq, PartialEq, Serialize)]

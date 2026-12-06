@@ -342,13 +342,14 @@ impl Dashboard {
             let reply = with_store(self.store.clone(), move |store| {
                 let username = store.account(&token, "Sign in to run device diagnostics.")?;
                 let id = device_id(&data["id"])?;
-                let command = serde_json::from_value(data["command"].clone()).map_err(|_| {
-                    AppError::Rejected(
+                let command = field(&data, "command");
+                if !(1..=64).contains(&command.len()) {
+                    return Err(AppError::Rejected(
                         StatusCode::BAD_REQUEST,
-                        "Choose uptime, free, df, ip addr, or uname.",
-                    )
-                })?;
-                store.start_diagnostic(&username, id, command)
+                        "Enter a diagnostic command of up to 64 bytes.",
+                    ));
+                }
+                store.start_diagnostic(&username, id, command.to_owned())
             })
             .await?;
             let result = timeout(Duration::from_secs(7), reply).await
