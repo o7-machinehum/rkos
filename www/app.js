@@ -86,6 +86,15 @@ function deviceName(device) {
 
 const dateText = (seconds) => seconds ? new Date(seconds * 1000).toLocaleString() : "—";
 
+function usageText(used, free) {
+  if (![used, free].every((bytes) => Number.isFinite(bytes) && bytes >= 0)) return "";
+  const inGiB = Math.max(used, free) >= 1024 ** 3;
+  const unit = inGiB ? "GiB" : "MiB";
+  const scale = inGiB ? 1024 ** 3 : 1024 ** 2;
+  const format = (bytes) => (bytes / scale).toLocaleString(undefined, { maximumFractionDigits: 1 });
+  return `${format(used)} / ${format(free)} ${unit}`;
+}
+
 function renderSelection() {
   for (const button of byId("device-list").querySelectorAll(".select-device")) {
     button.setAttribute("aria-pressed", Number(button.dataset.id) === selectedDevice);
@@ -102,8 +111,6 @@ function renderSelection() {
     section.hidden = !device.online;
   }
   const { specs } = device;
-  const memoryMiB = specs.memoryBytes / 1024 ** 2;
-  const memoryInGiB = memoryMiB >= 1024;
   const fields = {
     host: deviceName(device),
     status: device.online ? "Online" : device.lastSeen ? "Offline" : "Waiting for check-in",
@@ -116,10 +123,8 @@ function renderSelection() {
     kernel: specs.kernel,
     architecture: specs.architecture,
     cpus: Number.isSafeInteger(specs.cpus) && specs.cpus > 0 ? String(specs.cpus) : "",
-    memory: Number.isFinite(memoryMiB) && memoryMiB > 0
-      ? (memoryInGiB ? memoryMiB / 1024 : memoryMiB).toLocaleString(undefined, { maximumFractionDigits: 1 })
-        + (memoryInGiB ? " GiB" : " MiB")
-      : "",
+    "memory-usage": usageText(specs.memoryUsedBytes, specs.memoryFreeBytes),
+    "disk-usage": usageText(specs.diskUsedBytes, specs.diskFreeBytes),
   };
   for (const [field, value] of Object.entries(fields)) {
     byId("device-" + field).textContent = typeof value === "string" && value ? value : "—";

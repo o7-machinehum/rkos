@@ -54,6 +54,24 @@ fn device_specs(local_ip: Option<IpAddr>) -> Value {
         let total_ram = info.totalram as u64;
         total_ram * u64::from(info.mem_unit)
     });
+    let memory_info = std::fs::read_to_string("/proc/meminfo").unwrap_or_default();
+    let memory_free = memory_info.lines().find_map(|line| {
+        let available = line.strip_prefix("MemAvailable:")?.split_whitespace().next()?;
+        available.parse::<u64>().ok().map(|kib| kib * 1024)
+    });
+    let mut filesystem = MaybeUninit::<libc::statvfs>::uninit();
+    // statvfs initializes the structure on success.
+    let disk = unsafe {
+        (libc::statvfs(c"/".as_ptr(), filesystem.as_mut_ptr()) == 0).then(|| filesystem.assume_init())
+    };
+    #[allow(clippy::unnecessary_cast, reason = "statvfs field widths depend on the target")]
+    let disk_usage = disk.map(|info| {
+        let block_size = info.f_frsize as u64;
+        (
+            (info.f_blocks - info.f_bfree) as u64 * block_size,
+            info.f_bavail as u64 * block_size,
+        )
+    });
     let os_version = std::fs::read_to_string("/etc/os-version").unwrap_or_default();
     json!({
         "hostname": host.as_ref().map(|host| text(&host.nodename)).unwrap_or_default(),
@@ -62,6 +80,10 @@ fn device_specs(local_ip: Option<IpAddr>) -> Value {
         "architecture": host.as_ref().map(|host| text(&host.machine)).unwrap_or_default(),
         "cpus": unsafe { libc::sysconf(libc::_SC_NPROCESSORS_ONLN) },
         "memoryBytes": memory_bytes,
+        "memoryUsedBytes": memory_free.map(|free| memory_bytes.saturating_sub(free)),
+        "memoryFreeBytes": memory_free,
+        "diskUsedBytes": disk_usage.map(|(used, _)| used),
+        "diskFreeBytes": disk_usage.map(|(_, free)| free),
         "localIp": local_ip,
         "osVersion": os_version.trim(),
         "c2kitVersion": c2kit_common::VERSION,
@@ -203,7 +225,7 @@ async fn monitor(stream: SslStream<TcpStream>, config: &Settings) -> Result<()> 
         }
         let frame = serde_json::to_string(&CheckIn {
             protocol: DEVICE_PROTOCOL,
-            specs: None,
+            specs: Some(device_specs(local_ip)),
             result: report.clone(),
             vision: vision::report().await,
         })?;
