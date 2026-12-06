@@ -72,7 +72,12 @@ fn device_specs(local_ip: Option<IpAddr>) -> Value {
             info.f_bavail as u64 * block_size,
         )
     });
-    let os_version = std::fs::read_to_string("/etc/os-version").unwrap_or_default();
+    let os_release = std::fs::read_to_string("/etc/os-release").unwrap_or_default();
+    let os_version = os_release
+        .lines()
+        .find_map(|line| line.strip_prefix("VERSION_ID="))
+        .unwrap_or_default()
+        .trim_matches(['"', '\'']);
     let hardware_model = std::fs::read_to_string("/sys/firmware/devicetree/base/model").unwrap_or_default();
     let compatible = std::fs::read_to_string("/sys/firmware/devicetree/base/compatible").unwrap_or_default();
     json!({
@@ -87,7 +92,7 @@ fn device_specs(local_ip: Option<IpAddr>) -> Value {
         "diskUsedBytes": disk_usage.map(|(used, _)| used),
         "diskFreeBytes": disk_usage.map(|(_, free)| free),
         "localIp": local_ip,
-        "osVersion": os_version.trim(),
+        "osVersion": os_version,
         "c2kitVersion": c2kit_common::VERSION,
         "hardwareModel": hardware_model.trim_end_matches('\0'),
         "hardwareId": compatible.split('\0').next().unwrap_or_default(),
