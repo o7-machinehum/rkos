@@ -14,7 +14,7 @@ use std::{
     env,
     ffi::CStr,
     mem::MaybeUninit,
-    net::Ipv4Addr,
+    net::{IpAddr, Ipv4Addr},
     num::NonZeroU16,
     path::{Path, PathBuf},
     pin::Pin,
@@ -34,7 +34,7 @@ mod ota;
 mod provision;
 mod vision;
 
-fn device_specs() -> Value {
+fn device_specs(local_ip: Option<IpAddr>) -> Value {
     let mut host = MaybeUninit::<libc::utsname>::zeroed();
     let mut memory = MaybeUninit::<libc::sysinfo>::zeroed();
     // These calls initialize the Linux structures on success.
@@ -61,6 +61,7 @@ fn device_specs() -> Value {
         "architecture": host.as_ref().map(|host| text(&host.machine)).unwrap_or_default(),
         "cpus": unsafe { libc::sysconf(libc::_SC_NPROCESSORS_ONLN) },
         "memoryBytes": memory_bytes,
+        "localIp": local_ip,
         "diagnostics": true,
         "diagnostic_poll": true,
         "firmware_upload": true,
@@ -121,12 +122,13 @@ async fn check_in(
 }
 
 async fn monitor(stream: SslStream<TcpStream>, config: &Settings) -> Result<()> {
+    let local_ip = stream.get_ref().local_addr().ok().map(|address| address.ip());
     let mut stream = BufReader::new(stream);
     let key = &config.device_key;
     let mut report = network_ota::boot_result(key).await;
     let first = serde_json::to_string(&CheckIn {
         protocol: DEVICE_PROTOCOL,
-        specs: Some(device_specs()),
+        specs: Some(device_specs(local_ip)),
         result: report.clone(),
         vision: vision::report().await,
     })?;
@@ -136,7 +138,7 @@ async fn monitor(stream: SslStream<TcpStream>, config: &Settings) -> Result<()> 
     let Some(mut reply) = reply else {
         // Repair the system-info display when a newer device meets an older daemon.
         sleep(CHECKIN_INTERVAL).await;
-        check_in(&mut stream, &format!("{key} {}\n", device_specs())).await?;
+        check_in(&mut stream, &format!("{key} {}\n", device_specs(local_ip))).await?;
         loop {
             sleep(CHECKIN_INTERVAL).await;
             check_in(&mut stream, &format!("{key}\n")).await?;

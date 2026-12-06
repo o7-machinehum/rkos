@@ -108,7 +108,8 @@ function renderSelection() {
     host: deviceName(device),
     status: device.online ? "Online" : device.lastSeen ? "Offline" : "Waiting for check-in",
     "last-seen": dateText(device.lastSeen),
-    address: device.address,
+    "local-address": specs.localIp,
+    "global-address": device.address,
     system: specs.system,
     kernel: specs.kernel,
     architecture: specs.architecture,
@@ -581,7 +582,7 @@ onClick("add-device", async () => {
   clearDiagnosticInput();
   selectedDevice = data.id;
   enrollment = { id: data.id, key: data.key };
-  selectDeviceTab(byId("cloud-tab"));
+  selectDeviceTab(byId("local-tab"));
   await refresh();
 });
 
