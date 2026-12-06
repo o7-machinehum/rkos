@@ -163,15 +163,18 @@
               <ul id="model-triggers" aria-label="Recent detection triggers"></ul>
             </section>
             <section class="settings-section" aria-labelledby="diagnostics-heading" data-requires-online hidden>
-              <h3 id="diagnostics-heading">Diagnostics</h3>
+              <h3 id="diagnostics-heading">Remote Shell</h3>
               <p id="diagnostic-status" role="status"></p>
-              <div id="diagnostic-terminal" class="diagnostic-terminal" hidden>
-                <pre id="diagnostic-output" aria-label="Diagnostic transcript" role="log" tabindex="0"></pre>
-                <form id="diagnostic-form" class="diagnostic-prompt" autocomplete="off">
-                  <span aria-hidden="true">$</span>
-                  <input name="command" aria-label="Read-only diagnostic command"
-                         maxlength="64" spellcheck="false" required>
-                </form>
+              <div id="diagnostic-terminal" class="terminal" hidden>
+                <div id="terminal-title" class="terminal-title"></div>
+                <div id="terminal-screen" class="terminal-screen">
+                  <pre id="diagnostic-output" aria-label="Shell transcript" role="log"></pre>
+                  <form id="diagnostic-form" class="terminal-input" autocomplete="off">
+                    <span class="terminal-prompt" aria-hidden="true"></span>
+                    <input name="command" aria-label="Shell command" maxlength="1024"
+                           spellcheck="false" autocapitalize="off" required>
+                  </form>
+                </div>
               </div>
             </section>
           </div>

@@ -148,24 +148,41 @@ function renderDiagnostics(device) {
   const supported = device.specs.diagnostic_poll === true;
   byId("diagnostic-terminal").hidden = !supported;
   diagnosticInput.disabled = !device.online;
-  byId("diagnostic-status").textContent = !supported ? "Update the device firmware to use live diagnostics."
+  byId("diagnostic-status").textContent = !supported ? "Update the device firmware to use the remote shell."
     : !device.online ? "The device is offline." : "";
   if (!supported) return;
 
   const transcript = diagnosticTranscript(device.id);
-  const lines = transcript.entries.map(({ command, output }) => `$ ${command}\n${output}`);
-  if (transcript.request) lines.push(`$ ${transcript.request}\nRunning…`);
+  const prompt = `root@${device.specs.hostname || "device"}:#`;
+  byId("terminal-title").textContent = `root@${device.specs.hostname || "device"}`;
+  diagnosticForm.querySelector(".terminal-prompt").textContent = prompt;
+  diagnosticForm.hidden = Boolean(transcript.request);
+
+  // Rebuild the transcript only when it changes, so refreshes keep the scroll position.
+  const entries = [...transcript.entries];
+  if (transcript.request) entries.push({ command: transcript.request, output: "" });
+  const signature = JSON.stringify([prompt, entries]);
   const output = byId("diagnostic-output");
-  const text = lines.join("\n\n");
-  if (output.textContent !== text) {
-    output.textContent = text;
-    output.scrollTop = output.scrollHeight;
-  }
+  if (output.dataset.signature === signature) return;
+  output.dataset.signature = signature;
+  output.replaceChildren(...entries.flatMap(({ command, output: text }) => {
+    const promptSpan = document.createElement("span");
+    promptSpan.className = "terminal-prompt";
+    promptSpan.textContent = prompt;
+    return [promptSpan, ` ${command}\n`, text ? `${text}\n` : ""];
+  }));
+  const screen = byId("terminal-screen");
+  screen.scrollTop = screen.scrollHeight;
 }
+
+// Clicking the screen focuses the prompt unless text is being selected.
+byId("terminal-screen").addEventListener("click", () => {
+  if (!window.getSelection().toString() && !diagnosticForm.hidden) diagnosticInput.focus();
+});
 
 function diagnosticTranscript(id) {
   if (!diagnosticTranscripts.has(id)) {
-    diagnosticTranscripts.set(id, { entries: [], request: null });
+    diagnosticTranscripts.set(id, { entries: [], history: [], request: null });
   }
   return diagnosticTranscripts.get(id);
 }
@@ -180,8 +197,14 @@ diagnosticInput.addEventListener("input", () => {
   diagnosticHistoryIndex = null;
 });
 diagnosticInput.addEventListener("keydown", (event) => {
+  if (event.ctrlKey && event.key === "l") {
+    event.preventDefault();
+    diagnosticTranscript(selectedDevice).entries.length = 0;
+    renderSelection();
+    return;
+  }
   if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
-  const history = diagnosticTranscripts.get(selectedDevice)?.entries;
+  const history = diagnosticTranscripts.get(selectedDevice)?.history;
   if (!history?.length || (event.key === "ArrowDown" && diagnosticHistoryIndex === null)) return;
   event.preventDefault();
   if (diagnosticHistoryIndex === null) {
@@ -197,7 +220,7 @@ diagnosticInput.addEventListener("keydown", (event) => {
     diagnosticInput.value = diagnosticDraft;
     diagnosticHistoryIndex = null;
   } else {
-    diagnosticInput.value = history[diagnosticHistoryIndex].command;
+    diagnosticInput.value = history[diagnosticHistoryIndex];
   }
   diagnosticInput.setSelectionRange(diagnosticInput.value.length, diagnosticInput.value.length);
 });
@@ -433,26 +456,31 @@ diagnosticForm.addEventListener("submit", async (event) => {
   if (!device?.online || device.specs.diagnostic_poll !== true) return;
   const transcript = diagnosticTranscript(device.id);
   if (transcript.request) {
-    notify("A diagnostic is already running.", true);
+    notify("A command is already running.", true);
     return;
   }
   const command = diagnosticInput.value.trim();
   if (!command) return;
   notify();
   transcript.request = command;
+  if (transcript.history.at(-1) !== command) transcript.history.push(command);
+  if (transcript.history.length > 200) transcript.history.shift();
   clearDiagnosticInput();
   renderDiagnostics(device);
   let output;
   try {
     const result = await request("/api/device/diagnostic", { id: device.id, command });
-    output = result.output.trimEnd() || (result.success ? "No output." : "The diagnostic failed.");
+    output = result.output.trimEnd();
   } catch (error) {
     output = error.message;
   }
   transcript.entries.push({ command, output });
-  if (transcript.entries.length > 12) transcript.entries.shift();
+  if (transcript.entries.length > 200) transcript.entries.shift();
   transcript.request = null;
-  if (selectedDevice === device.id) renderSelection();
+  if (selectedDevice === device.id) {
+    renderSelection();
+    diagnosticInput.focus();
+  }
 });
 modelForm.addEventListener("submit", async (event) => {
   event.preventDefault();

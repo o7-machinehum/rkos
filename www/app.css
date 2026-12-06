@@ -247,41 +247,54 @@ main.signed-in {
 .settings-form .settings-checkbox { display: flex; align-items: center; gap: .55rem; }
 .settings-checkbox input { width: auto; min-height: 0; margin: 0; }
 
-.diagnostic-terminal {
+.terminal {
   margin: 1rem 0 0;
-  border-radius: 2px;
-  background: #222;
-  color: #eee;
-  font: .825rem/1.5 ui-monospace, monospace;
+  overflow: hidden;
+  border: 1px solid #000;
+  border-radius: 6px;
+  background: #101010;
+  color: #d4d4d4;
+  font: .8125rem/1.45 ui-monospace, "DejaVu Sans Mono", Menlo, Consolas, monospace;
+  box-shadow: 0 6px 18px rgb(0 0 0 / .18);
 }
-#diagnostic-output {
-  min-height: 8rem;
-  max-height: 20rem;
-  margin: 0;
-  padding: .9rem;
+.terminal-title {
+  padding: .3rem .75rem;
+  color: #9a9a9a;
+  background: #262626;
+  border-bottom: 1px solid #000;
+  font-size: .75rem;
+  text-align: center;
+}
+.terminal-screen {
+  height: 24rem;
+  padding: .6rem .75rem;
   overflow: auto;
+  cursor: text;
+}
+.terminal-screen pre {
+  margin: 0;
   font: inherit;
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
-.diagnostic-prompt {
-  display: flex;
-  align-items: center;
-  gap: 1ch;
+.terminal-prompt { color: #6ad46a; font-weight: 600; }
+.terminal-input { display: flex; gap: 1ch; margin: 0; }
+.terminal-input input {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
   margin: 0;
-  padding: .25rem .9rem;
-  border-top: 1px solid #484848;
-}
-.diagnostic-prompt input {
-  padding-inline: 0;
+  padding: 0;
   border: 0;
   color: inherit;
   background: transparent;
+  font: inherit;
+  caret-color: #d4d4d4;
   text-align: left;
+  border-radius: 0;
 }
-.diagnostic-terminal :is(input, pre):focus { outline: none; }
-.diagnostic-terminal ::selection { color: inherit; background: #484848; }
-.diagnostic-prompt:focus-within { border-top-color: #999; }
-#diagnostic-output:focus-visible { background: #292929; }
+.terminal :is(input, pre):focus { outline: none; }
+.terminal ::selection { color: #101010; background: #d4d4d4; }
 
 .settings-section dl {
   display: grid;

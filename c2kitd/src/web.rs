@@ -342,19 +342,19 @@ impl Dashboard {
         }
         if path == "/api/device/diagnostic" {
             let reply = with_store(self.store.clone(), move |store| {
-                let username = store.account(&token, "Sign in to run device diagnostics.")?;
+                let username = store.account(&token, "Sign in to use the remote shell.")?;
                 let id = device_id(&data["id"])?;
                 let command = field(&data, "command");
-                if !(1..=64).contains(&command.len()) {
+                if !(1..=1024).contains(&command.len()) {
                     return Err(AppError::Rejected(
                         StatusCode::BAD_REQUEST,
-                        "Enter a diagnostic command of up to 64 bytes.",
+                        "Enter a command of up to 1024 bytes.",
                     ));
                 }
                 store.start_diagnostic(&username, id, command.to_owned())
             })
             .await?;
-            let result = timeout(Duration::from_secs(7), reply).await
+            let result = timeout(Duration::from_secs(30), reply).await
                 .map_err(|_| AppError::Rejected(StatusCode::GATEWAY_TIMEOUT, "The device did not return output in time."))?
                 .map_err(|_| AppError::Rejected(StatusCode::SERVICE_UNAVAILABLE, "The device connection closed."))?;
             return Ok(json_reply(StatusCode::OK, json!({

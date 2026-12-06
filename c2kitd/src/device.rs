@@ -114,7 +114,7 @@ async fn monitor(
     }
 
     let mut stream = BufReader::new(stream);
-    let mut frame = Vec::with_capacity(DEVICE_FRAME_LIMIT);
+    let mut frame = Vec::new();
     let mut deadline = HANDSHAKE_TIMEOUT;
     let mut registered = None;
     let mut next_checkin = Instant::now();

@@ -155,7 +155,11 @@ async fn check_in(
     ))
 }
 
-async fn monitor(stream: SslStream<TcpStream>, config: &Settings) -> Result<()> {
+async fn monitor(
+    stream: SslStream<TcpStream>,
+    config: &Settings,
+    shell: &mut diagnostics::Shell,
+) -> Result<()> {
     let local_ip = stream.get_ref().local_addr().ok().map(|address| address.ip());
     let mut stream = BufReader::new(stream);
     let key = &config.device_key;
@@ -185,11 +189,21 @@ async fn monitor(stream: SslStream<TcpStream>, config: &Settings) -> Result<()> 
         if let Some(job) = reply.job {
             match job.action {
                 DeviceAction::Diagnostic { command } => {
-                    let result = diagnostics::run(&command).await;
-                    report = Some(JobResult {
-                        id: job.id,
-                        success: result.is_ok(),
-                        detail: result.unwrap_or_else(|error| error.to_string()),
+                    report = Some(match shell.run(&command).await {
+                        Ok(output) => JobResult {
+                            id: job.id,
+                            success: output.status == 0,
+                            detail: if output.status == 0 {
+                                output.text
+                            } else {
+                                format!("{}[exit {}]", output.text, output.status)
+                            },
+                        },
+                        Err(error) => JobResult {
+                            id: job.id,
+                            success: false,
+                            detail: error.to_string(),
+                        },
                     });
                 }
                 DeviceAction::Vision { settings } => {
@@ -307,9 +321,10 @@ async fn run(path: &Path) -> Result<()> {
     }
     let tls = tls.build();
 
+    let mut shell = diagnostics::Shell::default();
     loop {
         let result = match timeout(HANDSHAKE_TIMEOUT, connect(&tls, server, port, identity)).await {
-            Ok(Ok(stream)) => monitor(stream, &config).await,
+            Ok(Ok(stream)) => monitor(stream, &config, &mut shell).await,
             Ok(Err(error)) => Err(error),
             Err(error) => Err(error.into()),
         };

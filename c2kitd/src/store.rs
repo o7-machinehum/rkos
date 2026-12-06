@@ -617,7 +617,7 @@ impl Store {
         ).optional()?;
         let (key_hash, supported) = device.ok_or(AppError::Rejected(StatusCode::NOT_FOUND, "Device not found."))?;
         if !supported {
-            return Err(AppError::Rejected(StatusCode::CONFLICT, "Update the device firmware to use live diagnostics."));
+            return Err(AppError::Rejected(StatusCode::CONFLICT, "Update the device firmware to use the remote shell."));
         }
         let unavailable = || AppError::Rejected(StatusCode::CONFLICT, "The device is offline or busy.");
         let slot = self.diagnostic_slots.remove(&id)
