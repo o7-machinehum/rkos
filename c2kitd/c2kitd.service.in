@@ -1,0 +1,19 @@
+[Unit]
+Description=c2kit dashboard and device service
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=exec
+User=@INSTALL_USER@
+StateDirectory=c2kitd
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/c2kitd
+EnvironmentFile=-/etc/c2kitd/resend.env
+ExecStart=/usr/local/bin/c2kitd /etc/c2kitd.toml
+Restart=on-failure
+RestartSec=3s
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target
