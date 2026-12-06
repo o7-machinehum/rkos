@@ -13,7 +13,6 @@ pub const CHECKIN_INTERVAL: Duration = Duration::from_secs(15);
 pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 pub const DEVICE_PROTOCOL: u8 = 2;
 pub const VISION_TRIGGER_LIMIT: usize = 24;
-pub const DIAGNOSTIC_OUTPUT_LIMIT: usize = 1024;
 pub const MAX_FIRMWARE_ZIP_BYTES: u64 = 561 * 1024 * 1024;
 pub const FIRMWARE_TRANSFER_TIMEOUT: Duration = Duration::from_secs(300);
 

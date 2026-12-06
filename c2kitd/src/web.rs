@@ -6,7 +6,7 @@ use crate::{
 };
 use anyhow::{Context, Result, bail, ensure};
 use c2kit_common::{
-    DIAGNOSTIC_OUTPUT_LIMIT, DeviceAction, DeviceProvision, VisionSettings, parse_port,
+    DeviceAction, DeviceProvision, VisionSettings, parse_port,
     FIRMWARE_TRANSFER_TIMEOUT, MAX_FIRMWARE_ZIP_BYTES, valid_device_host,
 };
 use http_body_util::{BodyExt, Full, LengthLimitError, Limited};
@@ -358,7 +358,7 @@ impl Dashboard {
                 .map_err(|_| AppError::Rejected(StatusCode::SERVICE_UNAVAILABLE, "The device connection closed."))?;
             return Ok(json_reply(StatusCode::OK, json!({
                 "success": result.success,
-                "output": result.detail.chars().take(DIAGNOSTIC_OUTPUT_LIMIT).collect::<String>(),
+                "output": result.detail,
             })));
         }
         with_store(self.store.clone(), move |store| {
