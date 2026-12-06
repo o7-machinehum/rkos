@@ -214,6 +214,7 @@ impl Dashboard {
                 "/app.css" => return self.asset("app.css", "text/css; charset=utf-8").await,
                 "/app.js" => return self.asset("app.js", "text/javascript; charset=utf-8").await,
                 "/img/c2kit.png" => return self.asset("img/c2kit.png", "image/png").await,
+                "/img/favicon.png" => return self.asset("img/favicon.png", "image/png").await,
                 "/api/device" => {
                     return with_store(self.store.clone(), move |store| {
                         let username = store.account(&token, "Sign in to view your devices.")?;
