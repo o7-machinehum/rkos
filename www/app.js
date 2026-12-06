@@ -111,6 +111,8 @@ function renderSelection() {
     "local-address": specs.localIp,
     "global-address": device.address,
     system: specs.system,
+    "os-version": specs.osVersion,
+    "c2kit-version": specs.c2kitVersion,
     kernel: specs.kernel,
     architecture: specs.architecture,
     cpus: Number.isSafeInteger(specs.cpus) && specs.cpus > 0 ? String(specs.cpus) : "",

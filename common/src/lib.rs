@@ -5,6 +5,7 @@ use std::{
     time::Duration,
 };
 
+pub const VERSION: &str = env!("C2KIT_VERSION");
 pub const DEVICE_KEY_SIZE: usize = 64;
 pub const DEVICE_FRAME_LIMIT: usize = 8192;
 pub const DEVICE_REPLY: &[u8] = b"OK\n";

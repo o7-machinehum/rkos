@@ -54,6 +54,7 @@ fn device_specs(local_ip: Option<IpAddr>) -> Value {
         let total_ram = info.totalram as u64;
         total_ram * u64::from(info.mem_unit)
     });
+    let os_version = std::fs::read_to_string("/etc/os-version").unwrap_or_default();
     json!({
         "hostname": host.as_ref().map(|host| text(&host.nodename)).unwrap_or_default(),
         "system": host.as_ref().map(|host| text(&host.sysname)).unwrap_or_default(),
@@ -62,6 +63,8 @@ fn device_specs(local_ip: Option<IpAddr>) -> Value {
         "cpus": unsafe { libc::sysconf(libc::_SC_NPROCESSORS_ONLN) },
         "memoryBytes": memory_bytes,
         "localIp": local_ip,
+        "osVersion": os_version.trim(),
+        "c2kitVersion": c2kit_common::VERSION,
         "diagnostics": true,
         "diagnostic_poll": true,
         "firmware_upload": true,
@@ -312,8 +315,12 @@ async fn main() -> ExitCode {
     let mut args = env::args_os().skip(1);
     let arg = args.next();
     if args.next().is_some() {
-        eprintln!("Usage: c2kitc [CONFIG_FILE | --ota]");
+        eprintln!("Usage: c2kitc [CONFIG_FILE | --ota | --version]");
         return ExitCode::from(2);
+    }
+    if arg.as_deref() == Some(std::ffi::OsStr::new("--version")) {
+        println!("c2kitc {}", c2kit_common::VERSION);
+        return ExitCode::SUCCESS;
     }
     let result = if arg.as_deref() == Some(std::ffi::OsStr::new("--ota")) {
         vision::initialize().await;

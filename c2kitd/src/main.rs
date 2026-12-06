@@ -94,8 +94,12 @@ fn main() -> ExitCode {
         .next()
         .unwrap_or_else(|| default_config_path("/etc/c2kitd.toml", "/etc/c2kitd.conf").into());
     if args.next().is_some() {
-        eprintln!("Usage: c2kitd [CONFIG_FILE]");
+        eprintln!("Usage: c2kitd [CONFIG_FILE | --version]");
         return ExitCode::from(2);
+    }
+    if path == "--version" {
+        println!("c2kitd {}", c2kit_common::VERSION);
+        return ExitCode::SUCCESS;
     }
 
     // Apply private file permissions before the runtime starts any workers.
