@@ -118,6 +118,8 @@ function renderSelection() {
     "local-address": specs.localIp,
     "global-address": device.address,
     system: specs.system,
+    "hardware-model": specs.hardwareModel,
+    "hardware-id": specs.hardwareId,
     "os-version": specs.osVersion,
     "c2kit-version": specs.c2kitVersion,
     kernel: specs.kernel,

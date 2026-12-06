@@ -46,7 +46,7 @@ input, button { font: inherit; margin-bottom: 1rem; }
 <nav><a href="/setup">Device setup</a> · <a href="/models">Models</a></nav>
 <form id="upload">
   <div id="local-image">
-    <label for="image">Select a firmware ZIP containing sdcard.img</label>
+    <label for="image">Select a firmware ZIP</label>
     <input id="image" type="file" accept=".zip" required>
   </div>
   <p id="dashboard-image" hidden></p>
@@ -538,6 +538,26 @@ async fn receive_zip(mut reader: impl AsyncRead + Unpin, expected: Option<[u8; 3
     Ok(file)
 }
 
+#[derive(serde::Deserialize)]
+struct UpdateManifest {
+    hardware_id: String,
+}
+
+fn check_firmware_target(compatible: &[u8], metadata: &str) -> Result<()> {
+    let board = compatible
+        .split(|byte| *byte == 0)
+        .next()
+        .filter(|board| !board.is_empty())
+        .context("The board has no device-tree compatible ID.")?;
+    let manifest: UpdateManifest = toml::from_str(metadata).context("Read the hardware ID from update.toml.")?;
+    ensure!(
+        manifest.hardware_id.as_bytes() == board,
+        "This firmware ZIP does not target {}.",
+        String::from_utf8_lossy(board)
+    );
+    Ok(())
+}
+
 pub async fn install_zip(
     reader: impl AsyncRead + Unpin,
     expected: Option<[u8; 32]>,
@@ -556,21 +576,45 @@ pub async fn install_zip(
         .map_err(|error| (StatusCode::REQUEST_TIMEOUT, error.into()))?
         .map_err(bad_request)?;
     let options = ZipOptions {
-        max_cd_num_files: 1,
-        max_cd_num_files_load: 1,
+        max_cd_num_files: 2,
+        max_cd_num_files_load: 2,
         max_cd_size_in_bytes: 128 * 1024,
         max_uncompressed_size_per_file: MAX_IMAGE_BYTES,
         max_compressed_size_per_file: MAX_FIRMWARE_ZIP_BYTES,
         ..ZipOptions::untrusted()
     };
+    let invalid_zip = "Expected a valid ZIP containing sdcard.img and update.toml.";
     let mut archive = ZipArchiveReader::open_with_options(BufReader::new(file).compat(), options)
         .await
-        .context("Expected a valid ZIP containing only sdcard.img.")
+        .context(invalid_zip)
         .map_err(bad_request)?;
-    if !matches!(archive.cdrs(), [entry] if entry.insecure_file_name == b"sdcard.img".as_slice()) {
-        return Err(bad_request(anyhow::anyhow!("The ZIP must contain only sdcard.img.")));
+    let find_entry = |name: &[u8]| {
+        archive.cdrs().iter().position(|entry| entry.insecure_file_name == name)
+    };
+    let (Some(image_index), Some(manifest_index)) = (find_entry(b"sdcard.img"), find_entry(b"update.toml"))
+    else {
+        return Err(bad_request(anyhow::anyhow!(invalid_zip)));
+    };
+    let mut metadata = String::new();
+    archive.file(manifest_index)
+        .await
+        .context("Open update.toml in the ZIP.")
+        .map_err(bad_request)?
+        .compat()
+        .take(1025)
+        .read_to_string(&mut metadata)
+        .await
+        .context("Read update.toml in the ZIP.")
+        .map_err(bad_request)?;
+    if metadata.len() > 1024 {
+        return Err(bad_request(anyhow::anyhow!("update.toml exceeds 1024 bytes.")));
     }
-    let entry = archive.file(0).await.context("Open sdcard.img in the ZIP").map_err(bad_request)?;
+    let compatible = fs::read("/sys/firmware/devicetree/base/compatible")
+        .await
+        .context("Read the board's device-tree compatible property.")
+        .map_err(bad_request)?;
+    check_firmware_target(&compatible, &metadata).map_err(bad_request)?;
+    let entry = archive.file(image_index).await.context("Open sdcard.img in the ZIP").map_err(bad_request)?;
     let length = entry.lf().uncompressed_size().context("Read the ZIP image size").map_err(bad_request)?;
     let disk_sectors = check_capacity(length).await.map_err(bad_request)?;
     let reader = entry.compat();
@@ -622,6 +666,20 @@ pub async fn install_zip(
     )
     .await
     .map_err(bad_request)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::check_firmware_target;
+
+    #[test]
+    fn firmware_must_target_the_board() {
+        let compatible = b"rookitlabs,4reel-rv1103g1\0rockchip,rv1103\0";
+        assert!(check_firmware_target(compatible, r#"hardware_id = "rookitlabs,4reel-rv1103g1""#).is_ok());
+        assert!(check_firmware_target(compatible, r#"hardware_id = "rockchip,rv1103""#).is_err());
+        assert!(check_firmware_target(compatible, r#"hardware_id = "rookitlabs,other-board""#).is_err());
+        assert!(check_firmware_target(compatible, "").is_err());
+    }
 }
 
 pub async fn serve() -> Result<()> {

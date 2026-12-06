@@ -73,6 +73,8 @@ fn device_specs(local_ip: Option<IpAddr>) -> Value {
         )
     });
     let os_version = std::fs::read_to_string("/etc/os-version").unwrap_or_default();
+    let hardware_model = std::fs::read_to_string("/sys/firmware/devicetree/base/model").unwrap_or_default();
+    let compatible = std::fs::read_to_string("/sys/firmware/devicetree/base/compatible").unwrap_or_default();
     json!({
         "hostname": host.as_ref().map(|host| text(&host.nodename)).unwrap_or_default(),
         "system": host.as_ref().map(|host| text(&host.sysname)).unwrap_or_default(),
@@ -87,6 +89,8 @@ fn device_specs(local_ip: Option<IpAddr>) -> Value {
         "localIp": local_ip,
         "osVersion": os_version.trim(),
         "c2kitVersion": c2kit_common::VERSION,
+        "hardwareModel": hardware_model.trim_end_matches('\0'),
+        "hardwareId": compatible.split('\0').next().unwrap_or_default(),
         "diagnostics": true,
         "diagnostic_poll": true,
         "firmware_upload": true,
