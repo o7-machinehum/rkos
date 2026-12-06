@@ -124,7 +124,12 @@ function renderSelection() {
   }
   byId("device-status").dataset.online = String(device.online);
   const jobMessage = device.jobDetail || (device.jobState === "queued" ? "Waiting for the device to check in." : "");
-  byId("firmware-state").textContent = device.jobType === "firmware" ? jobMessage : "";
+  byId("firmware-state").textContent = device.jobType === "firmware_zip" ? jobMessage : "";
+  const zipSupported = specs.firmware_zip === true;
+  byId("firmware-form").hidden = !zipSupported;
+  byId("firmware-help").textContent = zipSupported
+    ? "Queue the sdcard.zip asset from a GitHub release."
+    : "This device needs ZIP-capable firmware first.";
   byId("queue-firmware").disabled = device.jobState === "queued";
   renderModels(device, jobMessage);
   renderDiagnostics(device);
@@ -394,7 +399,7 @@ onSubmit("reset-form", async (data) => {
 });
 onSubmit("firmware-form", async (data) => {
   const id = selectedDevice;
-  await request("/api/device/firmware", { id, tag: data.tag.trim(), imageBytes: Number(data.imageBytes), sha256: data.sha256.trim() });
+  await request("/api/device/firmware", { id, tag: data.tag.trim(), archiveSha256: data.archiveSha256.trim() });
   await refresh();
   if (selectedDevice === id) notify("Firmware update queued.");
 });
@@ -522,6 +527,7 @@ onClick("provision-selected-device", () => {
   return provisionOverUsb({ id, device_key: key || undefined });
 });
 onSubmit("usb-update-form", async ({ image }) => {
+  if (!/\.zip$/i.test(image.name)) throw new Error("Choose a firmware ZIP.");
   await handoffToDevice("/", "update", () => image, "Confirm the update in the device tab.");
   notify("The device accepted the update and is rebooting.");
 });

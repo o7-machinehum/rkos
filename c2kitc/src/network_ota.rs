@@ -1,8 +1,7 @@
 use crate::{connect, ota, provision};
 use anyhow::{Context, Result, bail, ensure};
-use async_compression::tokio::bufread::GzipDecoder;
-use c2kit_common::{JobResult, valid_firmware_repo, valid_release};
-use http_body_util::{BodyExt, Empty, Limited};
+use c2kit_common::{FIRMWARE_ARCHIVE_NAME, JobResult, valid_firmware_repo, valid_release};
+use http_body_util::{BodyExt, Empty};
 use hyper::{
     Request, StatusCode, Uri,
     body::{Bytes, Incoming},
@@ -58,7 +57,7 @@ async fn download(repo: &str, tag: &str) -> Result<Incoming> {
     tls.set_default_verify_paths()?;
     let tls = tls.build();
     let mut uri: Uri =
-        format!("https://github.com/{repo}/releases/download/{tag}/sdcard.img.gz").parse()?;
+        format!("https://github.com/{repo}/releases/download/{tag}/{FIRMWARE_ARCHIVE_NAME}").parse()?;
     for _ in 0..5 {
         let host = asset_host(&uri)?;
         let stream = timeout(Duration::from_secs(15), connect(&tls, host, 443, host)).await??;
@@ -119,14 +118,13 @@ pub async fn install(
     device_key: &str,
     repo: Option<&str>,
     tag: &str,
-    image_bytes: u64,
     sha256: &str,
 ) -> Result<()> {
     let repo = repo
         .filter(|repo| valid_firmware_repo(repo))
         .context("No GitHub firmware repository is configured on the device.")?;
     ensure!(
-        id > 0 && valid_release(tag, image_bytes, sha256),
+        id > 0 && valid_release(tag, sha256),
         "Invalid firmware job."
     );
     provision::persistent_directory()?;
@@ -135,14 +133,8 @@ pub async fn install(
         *byte = u8::from_str_radix(&sha256[index * 2..index * 2 + 2], 16)?;
     }
     let body = download(repo, tag).await?;
-    let reader = StreamReader::new(
-        Limited::new(body, ota::MAX_IMAGE_BYTES as usize)
-            .map_err(io::Error::other)
-            .into_data_stream(),
-    );
-    let mut gzip = GzipDecoder::new(reader);
-    gzip.multiple_members(true);
-    ota::install_image(gzip, image_bytes, Some(digest), |uuid| {
+    let reader = StreamReader::new(body.map_err(io::Error::other).into_data_stream());
+    ota::install_zip(reader, Some(digest), |uuid| {
         provision::replace_file(
             Path::new(RECEIPT),
             &serde_json::to_vec(&Receipt {
@@ -176,7 +168,7 @@ mod tests {
         );
         assert!(
             asset_host(
-                &"https://github.com/a/b/releases/download/v1/sdcard.img.gz"
+                &"https://github.com/a/b/releases/download/v1/sdcard.zip"
                     .parse()
                     .unwrap()
             )

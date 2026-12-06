@@ -135,11 +135,10 @@
             </div>
             <section class="settings-section" aria-labelledby="cloud-firmware-heading" data-requires-online hidden>
               <h3 id="cloud-firmware-heading">Firmware update</h3>
-              <p>Queue a GitHub release for the device to install on its next check-in.</p>
+              <p id="firmware-help">Queue the sdcard.zip asset from a GitHub release.</p>
               <form id="firmware-form" class="settings-form">
                 <label>GitHub release tag <input name="tag" required maxlength="100"></label>
-                <label>Uncompressed image bytes <input name="imageBytes" type="number" min="512" step="512" required></label>
-                <label class="settings-full">Uncompressed image SHA-256 <input name="sha256" class="mono" pattern="[0-9a-f]{64}" required></label>
+                <label>ZIP SHA-256 <input name="archiveSha256" class="mono" pattern="[0-9a-f]{64}" required></label>
                 <button id="queue-firmware" class="settings-action" type="submit">Queue update</button>
               </form>
               <p id="firmware-state" role="status"></p>
@@ -183,7 +182,7 @@
             <section class="settings-section" aria-labelledby="usb-firmware-heading">
               <h3 id="usb-firmware-heading">Firmware update</h3>
               <form id="usb-update-form" class="settings-form settings-inline">
-                <label>SD card image <input name="image" type="file" accept=".img,.gz" required></label>
+                <label>Firmware ZIP <input name="image" type="file" accept=".zip" required></label>
                 <button class="settings-action" type="submit">Update over USB</button>
               </form>
             </section>

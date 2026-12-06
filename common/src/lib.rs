@@ -13,6 +13,7 @@ pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 pub const DEVICE_PROTOCOL: u8 = 2;
 pub const VISION_TRIGGER_LIMIT: usize = 24;
 pub const DIAGNOSTIC_OUTPUT_LIMIT: usize = 1024;
+pub const FIRMWARE_ARCHIVE_NAME: &str = "sdcard.zip";
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -44,9 +45,8 @@ pub struct DeviceJob {
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum DeviceAction {
-    Firmware {
+    FirmwareZip {
         tag: String,
-        image_bytes: u64,
         sha256: String,
     },
     Vision {
@@ -188,7 +188,7 @@ pub struct JobResult {
     pub detail: String,
 }
 
-pub fn valid_release(tag: &str, bytes: u64, digest: &str) -> bool {
+pub fn valid_release(tag: &str, digest: &str) -> bool {
     !tag.is_empty()
         && tag.len() <= 100
         && tag != "."
@@ -196,8 +196,6 @@ pub fn valid_release(tag: &str, bytes: u64, digest: &str) -> bool {
         && tag
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
-        && (512..=560 * 1024 * 1024).contains(&bytes)
-        && bytes.is_multiple_of(512)
         && valid_token(digest.as_bytes())
 }
 

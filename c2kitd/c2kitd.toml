@@ -16,7 +16,7 @@ tls_key = "../device-tls.key"
 # public_host = "devices.example.com"
 # Set this for a private CA. Self-signed listener certificates are included automatically.
 # provision_ca = "../ca.crt"
-# The public GitHub repository publishing sdcard.img.gz release assets.
+# The public GitHub repository publishing sdcard.zip release assets.
 # firmware_repo = "owner/repository"
 
 # Configure published Resend templates, each with a LINK variable, and set

@@ -262,6 +262,11 @@ impl Store {
              WHERE state = 'queued' AND json_extract(action, '$.type') = 'diagnostic'",
             [],
         )?;
+        tx.execute(
+            "UPDATE device_jobs SET state = 'failed', detail = 'Queue the ZIP release again.'
+             WHERE state = 'queued' AND json_extract(action, '$.type') = 'firmware'",
+            [],
+        )?;
         tx.commit()?;
         Ok(Self {
             db,
@@ -608,14 +613,15 @@ impl Store {
     }
 
     pub fn queue_job(&self, username: &str, id: i64, action: &DeviceAction) -> AppResult<()> {
-        let owned = self.db.query_row(
-            "SELECT EXISTS (
-            SELECT 1 FROM devices WHERE username = ?1 AND id = ?2
-        )",
-            params![username, id],
-            |row| row.get::<_, bool>(0),
-        )?;
-        require_device(usize::from(owned))?;
+        let zip_supported = self.db.query_row(
+            "SELECT json_type(specs, '$.firmware_zip') IS 'true'
+             FROM devices WHERE username = ?1 AND id = ?2",
+            params![username, id], |row| row.get::<_, bool>(0),
+        ).optional()?;
+        let zip_supported = zip_supported.ok_or(AppError::Rejected(StatusCode::NOT_FOUND, "Device not found."))?;
+        if matches!(action, DeviceAction::FirmwareZip { .. }) && !zip_supported {
+            return Err(AppError::Rejected(StatusCode::CONFLICT, "This device needs ZIP-capable firmware first."));
+        }
         let action = serde_json::to_string(action).context("Encode device action.")?;
         let rows = self.db.execute(
             "INSERT INTO device_jobs (device_id, action)
@@ -697,8 +703,11 @@ impl Store {
         let row = self
             .db
             .query_row(
-                "SELECT id, action FROM device_jobs
-            WHERE device_id = ?1 AND state = 'queued' ORDER BY id LIMIT 1",
+                "SELECT j.id, j.action FROM device_jobs j JOIN devices d ON d.id = j.device_id
+                 WHERE j.device_id = ?1 AND j.state = 'queued'
+                   AND (json_extract(j.action, '$.type') != 'firmware_zip'
+                        OR json_type(d.specs, '$.firmware_zip') = 'true')
+                 ORDER BY j.id LIMIT 1",
                 [device_id],
                 |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
             )

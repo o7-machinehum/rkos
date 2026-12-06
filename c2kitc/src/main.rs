@@ -63,6 +63,7 @@ fn device_specs() -> Value {
         "memoryBytes": memory_bytes,
         "diagnostics": true,
         "diagnostic_poll": true,
+        "firmware_zip": true,
     })
 }
 
@@ -166,17 +167,12 @@ async fn monitor(stream: SslStream<TcpStream>, config: &Settings) -> Result<()> 
                         ),
                     });
                 }
-                DeviceAction::Firmware {
-                    tag,
-                    image_bytes,
-                    sha256,
-                } => {
+                DeviceAction::FirmwareZip { tag, sha256 } => {
                     match network_ota::install(
                         job.id,
                         key,
                         config.firmware_repo.as_deref(),
                         &tag,
-                        image_bytes,
                         &sha256,
                     )
                     .await

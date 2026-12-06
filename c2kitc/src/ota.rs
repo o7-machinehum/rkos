@@ -1,5 +1,5 @@
 use anyhow::{Context, Result, ensure};
-use async_compression::tokio::bufread::GzipDecoder;
+use async_zip::base::read1::{ZipOptions, seek::ZipArchiveReader};
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::{
     Method, Request, Response, StatusCode, body::Bytes, body::Incoming, header,
@@ -7,15 +7,15 @@ use hyper::{
 };
 use hyper_util::rt::TokioIo;
 use openssl::sha::Sha256;
-use std::{convert::Infallible, io, os::fd::AsRawFd, path::Path, process::Command, time::Duration};
+use std::{convert::Infallible, io, mem::MaybeUninit, os::fd::AsRawFd, path::Path, process::Command, time::Duration};
 use tokio::{
     fs::{self, File, OpenOptions},
-    io::{AsyncRead, AsyncReadExt, AsyncSeekExt, AsyncWriteExt, SeekFrom},
+    io::{AsyncRead, AsyncReadExt, AsyncSeekExt, AsyncWriteExt, BufReader, SeekFrom},
     net::TcpSocket,
     sync::Mutex,
     time::{sleep, timeout},
 };
-use tokio_util::io::StreamReader;
+use tokio_util::{compat::{FuturesAsyncReadCompatExt, TokioAsyncReadCompatExt}, io::StreamReader};
 
 const ADDRESS: &str = "192.168.77.1:8080";
 const CAMERA_ORIGIN: &str = "http://192.168.77.1";
@@ -25,7 +25,9 @@ const SECTOR: u64 = 512;
 const SPL_OFFSET: u64 = 32 * 1024;
 const ROOT_START: u64 = 48 * 1024 * 1024 / SECTOR;
 const ROOT_SECTORS: u64 = 512 * 1024 * 1024 / SECTOR;
-pub const MAX_IMAGE_BYTES: u64 = (ROOT_START + ROOT_SECTORS) * SECTOR;
+const MAX_IMAGE_BYTES: u64 = (ROOT_START + ROOT_SECTORS) * SECTOR;
+const MAX_ARCHIVE_BYTES: u64 = MAX_IMAGE_BYTES + 1024 * 1024;
+const ARCHIVE_DIRECTORY: &str = "/boot";
 pub const EXT4_UUID_OFFSET: u64 = 1024 + 104;
 const DISK_SIGNATURE: [u8; 4] = 0x4f544134u32.to_le_bytes();
 const UPDATE_MAGIC: &[u8; 8] = b"RKLOTA01";
@@ -44,8 +46,8 @@ input, button { font: inherit; margin-bottom: 1rem; }
 <nav><a href="/setup">Device setup</a> · <a href="/models">Models</a></nav>
 <form id="upload">
   <div id="local-image">
-    <label for="image">Select sdcard.img or sdcard.img.gz</label>
-    <input id="image" type="file" accept=".img,.gz" required>
+    <label for="image">Select a firmware ZIP containing sdcard.img</label>
+    <input id="image" type="file" accept=".zip" required>
   </div>
   <p id="dashboard-image" hidden></p>
   <button>Install update</button>
@@ -59,7 +61,7 @@ const status = document.querySelector('#status');
 const file = document.querySelector('#image');
 let dashboardImage;
 const updated = connectDashboard('update', (image, origin) => {
-  if (!(image instanceof File) || !image.size || !/\.(img|gz)$/i.test(image.name)) return;
+  if (!(image instanceof File) || !image.size || !/\.zip$/i.test(image.name)) return;
   dashboardImage = image;
   const message = document.querySelector('#dashboard-image');
   message.textContent = `Install ${image.name} selected at ${origin}?`;
@@ -70,18 +72,17 @@ const updated = connectDashboard('update', (image, origin) => {
 form.addEventListener('submit', async (event) => {
   event.preventDefault();
   button.disabled = true;
-  status.textContent = 'Uploading image…';
+  status.textContent = 'Uploading firmware ZIP…';
   try {
     const image = dashboardImage ?? file.files[0];
-    const gzip = image.name.toLowerCase().endsWith('.gz');
-    const headers = {'Content-Type': gzip ? 'application/gzip' : 'application/octet-stream'};
-    if (gzip) {
-      const trailer = new DataView(await image.slice(-4).arrayBuffer());
-      headers['X-Image-Size'] = String(trailer.getUint32(0, true));
+    if (!/\.zip$/i.test(image.name)) {
+      status.textContent = 'Choose a firmware ZIP.';
+      button.disabled = false;
+      return;
     }
     const response = await fetch('/update', {
       method: 'POST',
-      headers,
+      headers: {'Content-Type': 'application/zip'},
       body: image,
     });
     status.textContent = await response.text();
@@ -469,20 +470,16 @@ async fn change_root_password(request: Request<Incoming>) -> Result<(), (StatusC
 }
 
 async fn upload(request: Request<Incoming>) -> Result<(), (StatusCode, anyhow::Error)> {
-    let compressed = match request
+    if request
         .headers()
         .get(header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
+        .is_none_or(|value| value != "application/zip")
     {
-        Some("application/gzip") => true,
-        Some("application/octet-stream") => false,
-        _ => {
-            return Err((
-                StatusCode::UNSUPPORTED_MEDIA_TYPE,
-                anyhow::anyhow!("Use application/gzip or application/octet-stream."),
-            ));
-        }
-    };
+        return Err((
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            anyhow::anyhow!("Upload a firmware ZIP as application/zip."),
+        ));
+    }
     let content_length: u64 = request
         .headers()
         .get(header::CONTENT_LENGTH)
@@ -490,50 +487,63 @@ async fn upload(request: Request<Incoming>) -> Result<(), (StatusCode, anyhow::E
         .and_then(|value| value.parse().ok())
         .ok_or((
             StatusCode::LENGTH_REQUIRED,
-            anyhow::anyhow!("The image size is required."),
+            anyhow::anyhow!("The ZIP upload size is required."),
         ))?;
-    if content_length == 0 || content_length > MAX_IMAGE_BYTES {
+    if !(1..=MAX_ARCHIVE_BYTES).contains(&content_length) {
         return Err((
             StatusCode::PAYLOAD_TOO_LARGE,
-            anyhow::anyhow!("Invalid upload size."),
+            anyhow::anyhow!("Invalid ZIP upload size."),
         ));
     }
-    let length = if compressed {
-        request
-            .headers()
-            .get("x-image-size")
-            .and_then(|value| value.to_str().ok())
-            .and_then(|value| value.parse().ok())
-            .ok_or((
-                StatusCode::BAD_REQUEST,
-                anyhow::anyhow!("Set X-Image-Size to the uncompressed image size in bytes."),
-            ))?
-    } else {
-        content_length
-    };
     let reader = StreamReader::new(
-        request
-            .into_body()
-            .map_err(io::Error::other)
-            .into_data_stream(),
+        request.into_body().map_err(io::Error::other).into_data_stream(),
     );
-    if compressed {
-        let mut decoder = GzipDecoder::new(reader);
-        decoder.multiple_members(true);
-        install_image(decoder, length, None, |_| Ok(())).await
-    } else {
-        install_image(reader, length, None, |_| Ok(())).await
-    }
+    install_zip(reader, None, |_| Ok(())).await
 }
 
-pub async fn install_image(
+async fn receive_zip(mut reader: impl AsyncRead + Unpin, expected: Option<[u8; 32]>) -> Result<File> {
+    // The ZIP directory is at the end of the archive. Keep it on disk while receiving it.
+    let archive = tempfile::tempfile_in(ARCHIVE_DIRECTORY).context("Open firmware ZIP storage")?;
+    let mut stat = MaybeUninit::<libc::statvfs>::uninit();
+    ensure!(
+        unsafe { libc::fstatvfs(archive.as_raw_fd(), stat.as_mut_ptr()) } == 0,
+        "Check space for the firmware ZIP: {}",
+        io::Error::last_os_error(),
+    );
+    let stat = unsafe { stat.assume_init() };
+    let available = u128::from(stat.f_bavail) * u128::from(stat.f_frsize);
+    let limit = available.saturating_sub(4 * 1024 * 1024).min(MAX_ARCHIVE_BYTES.into()) as u64;
+    let mut file = File::from_std(archive);
+    let mut hash = Sha256::new();
+    let mut buffer = vec![0; 32 * 1024];
+    let mut received = 0;
+    loop {
+        let count = reader.read(&mut buffer).await?;
+        if count == 0 {
+            break;
+        }
+        received += count as u64;
+        ensure!(received <= limit, "The firmware ZIP exceeds the available upload space.");
+        let bytes = &buffer[..count];
+        if expected.is_some() {
+            hash.update(bytes);
+        }
+        file.write_all(bytes).await?;
+    }
+    if let Some(expected) = expected {
+        ensure!(hash.finish() == expected, "The firmware ZIP SHA-256 does not match the queued release.");
+    }
+    file.flush().await?;
+    file.rewind().await?;
+    Ok(file)
+}
+
+pub async fn install_zip(
     reader: impl AsyncRead + Unpin,
-    length: u64,
     expected: Option<[u8; 32]>,
     before_pending: impl FnOnce([u8; 16]) -> Result<()>,
 ) -> Result<(), (StatusCode, anyhow::Error)> {
     let bad_request = |error| (StatusCode::BAD_REQUEST, error);
-    let disk_sectors = check_capacity(length).await.map_err(bad_request)?;
     check_nor_boot().await.map_err(bad_request)?;
     let _lock = UPLOAD_LOCK.try_lock().map_err(|_| {
         (
@@ -541,6 +551,29 @@ pub async fn install_image(
             anyhow::anyhow!("An upload is in progress."),
         )
     })?;
+    let file = timeout(Duration::from_secs(300), receive_zip(reader, expected))
+        .await
+        .map_err(|error| (StatusCode::REQUEST_TIMEOUT, error.into()))?
+        .map_err(bad_request)?;
+    let options = ZipOptions {
+        max_cd_num_files: 1,
+        max_cd_num_files_load: 1,
+        max_cd_size_in_bytes: 128 * 1024,
+        max_uncompressed_size_per_file: MAX_IMAGE_BYTES,
+        max_compressed_size_per_file: MAX_ARCHIVE_BYTES,
+        ..ZipOptions::untrusted()
+    };
+    let mut archive = ZipArchiveReader::open_with_options(BufReader::new(file).compat(), options)
+        .await
+        .context("Expected a valid ZIP containing only sdcard.img.")
+        .map_err(bad_request)?;
+    if !matches!(archive.cdrs(), [entry] if entry.insecure_file_name == b"sdcard.img".as_slice()) {
+        return Err(bad_request(anyhow::anyhow!("The ZIP must contain only sdcard.img.")));
+    }
+    let entry = archive.file(0).await.context("Open sdcard.img in the ZIP").map_err(bad_request)?;
+    let length = entry.lf().uncompressed_size().context("Read the ZIP image size").map_err(bad_request)?;
+    let disk_sectors = check_capacity(length).await.map_err(bad_request)?;
+    let reader = entry.compat();
     let marker_offset = (disk_sectors - 1) * SECTOR;
     let offset = marker_offset - length;
     let mut disk = OpenOptions::new()
@@ -579,11 +612,6 @@ pub async fn install_image(
     .await
     .map_err(|error| (StatusCode::REQUEST_TIMEOUT, error.into()))?
     .map_err(bad_request)?;
-    if expected.is_some_and(|expected| expected != digest) {
-        return Err(bad_request(anyhow::anyhow!(
-            "The firmware image SHA-256 does not match the queued release."
-        )));
-    }
     publish_update(
         &mut disk,
         offset,

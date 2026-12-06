@@ -310,13 +310,12 @@ impl Dashboard {
                 }
                 let id = device_id(&data["id"])?;
                 let tag = field(&data, "tag");
-                let sha256 = field(&data, "sha256");
-                let image_bytes = data["imageBytes"].as_u64().unwrap_or_default();
-                if !valid_release(tag, image_bytes, sha256) {
-                    return Err(AppError::Rejected(StatusCode::BAD_REQUEST, "Enter a release tag, the uncompressed image length, and its lowercase SHA-256."));
+                let sha256 = field(&data, "archiveSha256");
+                if !valid_release(tag, sha256) {
+                    return Err(AppError::Rejected(StatusCode::BAD_REQUEST, "Enter the release tag and lowercase SHA-256 of sdcard.zip."));
                 }
-                store.queue_job(&username, id, &DeviceAction::Firmware {
-                    tag: tag.to_owned(), image_bytes, sha256: sha256.to_owned(),
+                store.queue_job(&username, id, &DeviceAction::FirmwareZip {
+                    tag: tag.to_owned(), sha256: sha256.to_owned(),
                 })?;
                 Ok(no_content())
             }).await;
