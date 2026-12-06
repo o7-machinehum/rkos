@@ -9,7 +9,8 @@ pub async fn run(command: &str) -> Result<String> {
 }
 
 async fn collect(command: &str) -> Result<String> {
-    let output = Command::new(command)
+    let output = Command::new("sh")
+        .args(["-c", command])
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .stdout(Stdio::piped())
