@@ -1,8 +1,8 @@
 use anyhow::{Context, Result, ensure};
 use c2kit_common::{
     CHECKIN_INTERVAL, CheckIn, CheckInReply, DEVICE_FRAME_LIMIT, DEVICE_PROTOCOL, DEVICE_REPLY,
-    DeviceAction, HANDSHAKE_TIMEOUT, JobResult, LegacyConfig, default_config_path, load_settings,
-    parse_port, valid_token,
+    DeviceAction, FIRMWARE_TRANSFER_TIMEOUT, HANDSHAKE_TIMEOUT, JobResult, LegacyConfig,
+    MAX_FIRMWARE_ZIP_BYTES, default_config_path, load_settings, parse_port, valid_token,
 };
 use openssl::{
     ssl::{Ssl, SslContext, SslContextBuilder, SslMethod, SslVerifyMode, SslVersion},
@@ -22,7 +22,7 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+    io::{self, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     net::{TcpStream, lookup_host},
     time::{sleep, timeout},
 };
@@ -63,7 +63,7 @@ fn device_specs() -> Value {
         "memoryBytes": memory_bytes,
         "diagnostics": true,
         "diagnostic_poll": true,
-        "firmware_zip": true,
+        "firmware_upload": true,
     })
 }
 
@@ -167,16 +167,20 @@ async fn monitor(stream: SslStream<TcpStream>, config: &Settings) -> Result<()> 
                         ),
                     });
                 }
-                DeviceAction::FirmwareZip { tag, sha256 } => {
-                    match network_ota::install(
-                        job.id,
-                        key,
-                        config.firmware_repo.as_deref(),
-                        &tag,
-                        &sha256,
-                    )
-                    .await
-                    {
+                DeviceAction::FirmwareUpload { bytes, sha256 } => {
+                    ensure!(
+                        (1..=MAX_FIRMWARE_ZIP_BYTES).contains(&bytes),
+                        "Invalid firmware transfer size."
+                    );
+                    let mut archive = (&mut stream).take(bytes);
+                    let result = network_ota::install(job.id, key, &mut archive, &sha256).await;
+                    if archive.limit() != 0 {
+                        // A device-side rejection can happen before the ZIP is fully read.
+                        // Drain this frame before returning to JSON check-ins.
+                        timeout(FIRMWARE_TRANSFER_TIMEOUT, io::copy(&mut archive, &mut io::sink())).await??;
+                        ensure!(archive.limit() == 0, "Firmware transfer ended early.");
+                    }
+                    match result {
                         Ok(()) => return Ok(()), // Next boot reports the installed filesystem.
                         Err(error) => {
                             report = Some(JobResult {
@@ -213,7 +217,8 @@ struct Settings {
     server_name: Option<String>,
     ca_file: Option<PathBuf>,
     ca_pem: Option<String>,
-    firmware_repo: Option<String>,
+    #[serde(rename = "firmware_repo")]
+    _firmware_repo: Option<String>,
 }
 
 impl Settings {
@@ -225,7 +230,7 @@ impl Settings {
             server_name: config.optional("server_name").map(str::to_owned),
             ca_file: config.optional("ca_file").map(PathBuf::from),
             ca_pem: None,
-            firmware_repo: config.optional("firmware_repo").map(str::to_owned),
+            _firmware_repo: None,
         })
     }
 }

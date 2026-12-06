@@ -1,5 +1,5 @@
 use anyhow::{Context, Result, bail, ensure};
-use c2kit_common::{DeviceProvision, valid_device_host, valid_firmware_repo, valid_token};
+use c2kit_common::{DeviceProvision, valid_device_host, valid_token};
 use openssl::{memcmp, x509::X509};
 use serde::Deserialize;
 use std::{
@@ -133,14 +133,6 @@ pub fn install(setup: Setup) -> Result<()> {
     ensure!(
         valid_device_host(&setup.bundle.server) && valid_token(setup.bundle.device_key.as_bytes()),
         "The setup data has an invalid server or device key."
-    );
-    ensure!(
-        setup
-            .bundle
-            .firmware_repo
-            .as_deref()
-            .is_none_or(valid_firmware_repo),
-        "The setup data has an invalid firmware repository."
     );
     if let Some(pem) = &setup.bundle.ca_pem {
         ensure!(

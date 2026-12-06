@@ -135,11 +135,10 @@
             </div>
             <section class="settings-section" aria-labelledby="cloud-firmware-heading" data-requires-online hidden>
               <h3 id="cloud-firmware-heading">Firmware update</h3>
-              <p id="firmware-help">Queue the sdcard.zip asset from a GitHub release.</p>
-              <form id="firmware-form" class="settings-form">
-                <label>GitHub release tag <input name="tag" required maxlength="100"></label>
-                <label>ZIP SHA-256 <input name="archiveSha256" class="mono" pattern="[0-9a-f]{64}" required></label>
-                <button id="queue-firmware" class="settings-action" type="submit">Queue update</button>
+              <p id="firmware-help" hidden></p>
+              <form id="firmware-form" class="settings-form settings-inline">
+                <label>Firmware ZIP <input name="image" type="file" accept=".zip" required></label>
+                <button id="queue-firmware" class="settings-action" type="submit">Upload update</button>
               </form>
               <p id="firmware-state" role="status"></p>
             </section>

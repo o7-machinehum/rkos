@@ -26,8 +26,6 @@ pre { max-height: 12rem; overflow: auto; white-space: pre-wrap; }
       <dd><code id="device-key"></code></dd>
       <dt>TLS trust</dt>
       <dd><span id="tls-trust"></span><pre id="tls-certificate" hidden></pre></dd>
-      <dt>Firmware repository</dt>
-      <dd id="firmware-repository"></dd>
     </dl>
   </fieldset>
   <label for="current">Current root password</label>
@@ -57,7 +55,6 @@ const linked = connectDashboard('setup', (data, origin) => {
   const certificate = document.querySelector('#tls-certificate');
   certificate.textContent = bundle.ca_pem ?? '';
   certificate.hidden = !bundle.ca_pem;
-  document.querySelector('#firmware-repository').textContent = bundle.firmware_repo ?? 'None configured';
   form.hidden = false;
 });
 form.addEventListener('submit', async event => {

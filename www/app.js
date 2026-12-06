@@ -123,13 +123,13 @@ function renderSelection() {
   }
   byId("device-status").dataset.online = String(device.online);
   const jobMessage = device.jobDetail || (device.jobState === "queued" ? "Waiting for the device to check in." : "");
-  byId("firmware-state").textContent = device.jobType === "firmware_zip" ? jobMessage : "";
-  const zipSupported = specs.firmware_zip === true;
-  byId("firmware-form").hidden = !zipSupported;
-  byId("firmware-help").textContent = zipSupported
-    ? "Queue the sdcard.zip asset from a GitHub release."
-    : "This device needs ZIP-capable firmware first.";
-  byId("queue-firmware").disabled = device.jobState === "queued";
+  byId("firmware-state").textContent = device.jobType === "firmware_upload" ? jobMessage : "";
+  const zipSupported = specs.firmware_upload === true;
+  const firmwareForm = byId("firmware-form");
+  firmwareForm.hidden = !zipSupported;
+  byId("firmware-help").hidden = zipSupported;
+  byId("firmware-help").textContent = "Update the device over USB to enable Cloud ZIP uploads.";
+  byId("queue-firmware").disabled = firmwareForm.dataset.uploading === "true" || device.jobState === "queued";
   renderModels(device, jobMessage);
   renderDiagnostics(device);
 }
@@ -396,11 +396,26 @@ onSubmit("reset-form", async (data) => {
   show("login");
   notify("Password reset. You can now sign in.");
 });
-onSubmit("firmware-form", async (data) => {
+onSubmit("firmware-form", async ({ image }) => {
+  if (!/\.zip$/i.test(image.name)) throw new Error("Choose a firmware ZIP.");
   const id = selectedDevice;
-  await request("/api/device/firmware", { id, tag: data.tag.trim(), archiveSha256: data.archiveSha256.trim() });
-  await refresh();
-  if (selectedDevice === id) notify("Firmware update queued.");
+  const form = byId("firmware-form");
+  form.dataset.uploading = "true";
+  try {
+    const response = await fetch(`/api/device/firmware/${id}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/zip" },
+      body: image,
+    });
+    if (!response.ok) {
+      const error = await response.json().catch(() => ({}));
+      throw new Error(error.error || "Firmware upload failed.");
+    }
+    await refresh();
+    if (selectedDevice === id) notify("Firmware uploaded. Waiting for the device.");
+  } finally {
+    delete form.dataset.uploading;
+  }
 });
 diagnosticForm.addEventListener("submit", async (event) => {
   event.preventDefault();

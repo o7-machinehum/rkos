@@ -17,7 +17,9 @@ use serde_json::{Value, json};
 use std::{
     collections::HashMap,
     fmt::Write,
-    path::Path,
+    fs::{self, File},
+    io::ErrorKind,
+    path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -91,7 +93,7 @@ fn unix_time() -> i64 {
         .as_secs() as i64
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub(crate) fn hex(bytes: &[u8]) -> String {
     let mut result = String::with_capacity(bytes.len() * 2);
     for byte in bytes {
         write!(&mut result, "{byte:02x}").unwrap();
@@ -155,6 +157,7 @@ impl RateLimit {
 
 pub struct Store {
     db: Connection,
+    firmware_dir: PathBuf,
     dummy_password: String,
     registrations: RateLimit,
     logins: RateLimit,
@@ -263,19 +266,22 @@ impl Store {
             [],
         )?;
         tx.execute(
-            "UPDATE device_jobs SET state = 'failed', detail = 'Queue the ZIP release again.'
-             WHERE state = 'queued' AND json_extract(action, '$.type') = 'firmware'",
+            "UPDATE device_jobs SET state = 'failed', detail = 'Upload the firmware ZIP again.'
+             WHERE state = 'queued' AND json_extract(action, '$.type') IN ('firmware', 'firmware_zip')",
             [],
         )?;
         tx.commit()?;
-        Ok(Self {
+        let store = Self {
             db,
+            firmware_dir: path.with_extension("firmware"),
             dummy_password: hash_password(&random_token()?)?,
             registrations: RateLimit::default(),
             logins: RateLimit::default(),
             recoveries: RateLimit::default(),
             diagnostic_slots: HashMap::new(),
-        })
+        };
+        store.clean_firmware_uploads()?;
+        Ok(store)
     }
 
     pub fn register(&mut self, address: &str, password: &str) -> AppResult<Option<EmailLink>> {
@@ -563,10 +569,20 @@ impl Store {
     }
 
     pub fn delete_device(&self, username: &str, id: i64) -> AppResult<()> {
+        let upload = self.db.query_row(
+            "SELECT j.id FROM device_jobs j JOIN devices d ON d.id = j.device_id
+             WHERE d.username = ?1 AND d.id = ?2 AND j.state = 'queued'
+               AND json_extract(j.action, '$.type') = 'firmware_upload'",
+            params![username, id], |row| row.get(0),
+        ).optional()?;
         require_device(self.db.execute(
             "DELETE FROM devices WHERE username = ?1 AND id = ?2",
             params![username, id],
-        )?)
+        )?)?;
+        if let Some(id) = upload {
+            self.remove_firmware(id);
+        }
+        Ok(())
     }
 
     pub fn ready_for_diagnostics(
@@ -613,28 +629,95 @@ impl Store {
     }
 
     pub fn queue_job(&self, username: &str, id: i64, action: &DeviceAction) -> AppResult<()> {
-        let zip_supported = self.db.query_row(
-            "SELECT json_type(specs, '$.firmware_zip') IS 'true'
-             FROM devices WHERE username = ?1 AND id = ?2",
+        let exists = self.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM devices WHERE username = ?1 AND id = ?2)",
             params![username, id], |row| row.get::<_, bool>(0),
-        ).optional()?;
-        let zip_supported = zip_supported.ok_or(AppError::Rejected(StatusCode::NOT_FOUND, "Device not found."))?;
-        if matches!(action, DeviceAction::FirmwareZip { .. }) && !zip_supported {
-            return Err(AppError::Rejected(StatusCode::CONFLICT, "This device needs ZIP-capable firmware first."));
-        }
-        let action = serde_json::to_string(action).context("Encode device action.")?;
-        let rows = self.db.execute(
-            "INSERT INTO device_jobs (device_id, action)
-            SELECT ?1, ?2 WHERE NOT EXISTS (
-                SELECT 1 FROM device_jobs WHERE device_id = ?1 AND state = 'queued'
-            )",
-            params![id, action],
         )?;
-        if rows == 0 {
-            return Err(AppError::Rejected(
-                StatusCode::CONFLICT,
-                "This device already has work queued.",
-            ));
+        require_device(usize::from(exists))?;
+        enqueue(&self.db, id, action)?;
+        Ok(())
+    }
+
+    pub fn firmware_upload_dir(&self, username: &str, id: i64) -> AppResult<PathBuf> {
+        let status = self.db.query_row(
+            "SELECT CASE WHEN json_valid(specs) THEN json_type(specs, '$.firmware_upload') IS 'true' ELSE 0 END,
+                    EXISTS(SELECT 1 FROM device_jobs WHERE device_id = devices.id AND state = 'queued')
+             FROM devices WHERE username = ?1 AND id = ?2",
+            params![username, id],
+            |row| Ok((row.get::<_, bool>(0)?, row.get::<_, bool>(1)?)),
+        ).optional()?;
+        let (supported, busy) = status.ok_or(AppError::Rejected(StatusCode::NOT_FOUND, "Device not found."))?;
+        if !supported {
+            return Err(AppError::Rejected(StatusCode::CONFLICT, "Update the device firmware to enable Cloud ZIP uploads."));
+        }
+        if busy {
+            return Err(AppError::Rejected(StatusCode::CONFLICT, "This device already has work queued."));
+        }
+        Ok(self.firmware_dir.clone())
+    }
+
+    pub fn queue_firmware_upload(
+        &mut self, username: &str, id: i64, archive: tempfile::NamedTempFile, bytes: u64, sha256: String,
+    ) -> AppResult<()> {
+        let dir = self.firmware_upload_dir(username, id)?;
+        let tx = self.db.transaction()?;
+        let job = enqueue(&tx, id, &DeviceAction::FirmwareUpload { bytes, sha256 })?;
+        archive.persist(dir.join(format!("{job}.zip"))).context("Save firmware upload.")?;
+        if let Err(error) = tx.commit() {
+            self.remove_firmware(job);
+            return Err(error.into());
+        }
+        Ok(())
+    }
+
+    pub fn firmware_file(&self, id: i64, bytes: u64) -> AppResult<Option<File>> {
+        if let Ok(file) = File::open(self.firmware_dir.join(format!("{id}.zip")))
+            && file.metadata().is_ok_and(|metadata| metadata.len() == bytes)
+        {
+            return Ok(Some(file));
+        }
+        self.db.execute(
+            "UPDATE device_jobs SET state = 'failed', detail = 'Firmware ZIP unavailable. Upload it again.'
+             WHERE id = ?1 AND state = 'queued'",
+            [id],
+        )?;
+        self.remove_firmware(id);
+        Ok(None)
+    }
+
+    fn remove_firmware(&self, id: i64) {
+        if let Err(error) = fs::remove_file(self.firmware_dir.join(format!("{id}.zip")))
+            && error.kind() != ErrorKind::NotFound
+        {
+            eprintln!("Remove firmware upload {id}: {error}");
+        }
+    }
+
+    fn clean_firmware_uploads(&self) -> Result<()> {
+        let entries = match fs::read_dir(&self.firmware_dir) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(error).context("Read firmware uploads."),
+        };
+        for entry in entries {
+            let entry = entry?;
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else { continue };
+            if !entry.file_type()?.is_file() {
+                continue;
+            }
+            if let Some(id) = name.strip_suffix(".zip").and_then(|id| id.parse::<i64>().ok()) {
+                let queued = self.db.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM device_jobs
+                     WHERE id = ?1 AND state = 'queued' AND json_extract(action, '$.type') = 'firmware_upload')",
+                    [id], |row| row.get::<_, bool>(0),
+                )?;
+                if !queued {
+                    self.remove_firmware(id);
+                }
+            } else if name.starts_with(".tmp") {
+                fs::remove_file(entry.path()).context("Remove interrupted firmware upload.")?;
+            }
         }
         Ok(())
     }
@@ -689,24 +772,24 @@ impl Store {
         }
         if let Some(report) = report {
             let state = if report.success { "complete" } else { "failed" };
-            self.db.execute(
+            let action: Option<String> = self.db.query_row(
                 "UPDATE device_jobs SET state = ?1, detail = substr(?2, 1, 160)
-                WHERE id = ?3 AND device_id = ?4 AND state = 'queued'",
-                params![
-                    state,
-                    report.detail,
-                    report.id,
-                    device_id,
-                ],
-            )?;
+                 WHERE id = ?3 AND device_id = ?4 AND state = 'queued'
+                 RETURNING json_extract(action, '$.type')",
+                params![state, report.detail, report.id, device_id],
+                |row| row.get(0),
+            ).optional()?;
+            if action.as_deref() == Some("firmware_upload") {
+                self.remove_firmware(report.id);
+            }
         }
         let row = self
             .db
             .query_row(
                 "SELECT j.id, j.action FROM device_jobs j JOIN devices d ON d.id = j.device_id
                  WHERE j.device_id = ?1 AND j.state = 'queued'
-                   AND (json_extract(j.action, '$.type') != 'firmware_zip'
-                        OR json_type(d.specs, '$.firmware_zip') = 'true')
+                   AND (json_extract(j.action, '$.type') != 'firmware_upload'
+                        OR json_type(d.specs, '$.firmware_upload') = 'true')
                  ORDER BY j.id LIMIT 1",
                 [device_id],
                 |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
@@ -733,6 +816,21 @@ impl Store {
         ", params![unix_time(), first, address, specs, token_hash(key)])?;
         Ok(rows == 1)
     }
+}
+
+fn enqueue(db: &Connection, id: i64, action: &DeviceAction) -> AppResult<i64> {
+    let action = serde_json::to_string(action).context("Encode device action.")?;
+    db.query_row(
+        "INSERT INTO device_jobs (device_id, action)
+         SELECT ?1, ?2 WHERE NOT EXISTS (
+             SELECT 1 FROM device_jobs WHERE device_id = ?1 AND state = 'queued'
+         ) RETURNING id",
+        params![id, action],
+        |row| row.get(0),
+    ).optional()?.ok_or(AppError::Rejected(
+        StatusCode::CONFLICT,
+        "This device already has work queued.",
+    ))
 }
 
 fn require_device(rows: usize) -> AppResult<()> {

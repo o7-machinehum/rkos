@@ -6,7 +6,7 @@ use crate::{
 use anyhow::{Context, Result, bail, ensure};
 use c2kit_common::{
     CHECKIN_INTERVAL, CheckIn, CheckInReply, DEVICE_FRAME_LIMIT, DEVICE_PROTOCOL, DEVICE_REPLY,
-    DeviceAction, DeviceJob, HANDSHAKE_TIMEOUT, JobResult, valid_token,
+    DeviceAction, DeviceJob, FIRMWARE_TRANSFER_TIMEOUT, HANDSHAKE_TIMEOUT, JobResult, valid_token,
 };
 use openssl::{
     asn1::Asn1Time,
@@ -16,7 +16,7 @@ use openssl::{
 use serde_json::Value;
 use std::{cmp::Ordering, fs, net::SocketAddrV4, path::Path, pin::Pin, sync::Arc, time::Duration};
 use tokio::{
-    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+    io::{self, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     net::{TcpListener, TcpStream},
     sync::{Semaphore, oneshot},
     time::{Instant, timeout},
@@ -193,17 +193,26 @@ async fn monitor(
                 if !store.check_in(&key, &address, first, specs.as_deref())? {
                     return Ok(None);
                 }
-                let job = if modern { store.device_job(&key, report, vision)? } else { None };
+                let mut job = if modern { store.device_job(&key, report, vision)? } else { None };
+                let firmware = if let Some(DeviceJob { id, action: DeviceAction::FirmwareUpload { bytes, .. } }) = &job {
+                    let file = store.firmware_file(*id, *bytes)?.map(|file| (file, *bytes));
+                    if file.is_none() {
+                        job = None;
+                    }
+                    file
+                } else {
+                    None
+                };
                 let request = if diagnostic_poll && job.is_none() {
                     store.ready_for_diagnostics(&key)?
                 } else {
                     None
                 };
-                Ok(Some((job, request)))
+                Ok(Some((job, request, firmware)))
             }
         })
         .await?;
-        let Some((mut job, request)) = reply else {
+        let Some((mut job, request, firmware)) = reply else {
             return Ok(());
         };
         if let Some((reply, result)) = live_result {
@@ -245,6 +254,16 @@ async fn monitor(
             Ok(Ok(()))
         ) {
             return Ok(());
+        }
+        if let Some((file, bytes)) = firmware {
+            let mut archive = tokio::fs::File::from_std(file).take(bytes);
+            if !matches!(
+                timeout(FIRMWARE_TRANSFER_TIMEOUT, io::copy(&mut archive, &mut stream)).await,
+                Ok(Ok(sent)) if sent == bytes
+            ) {
+                return Ok(());
+            }
+            deadline = FIRMWARE_TRANSFER_TIMEOUT * 2;
         }
     }
 }

@@ -2,12 +2,12 @@ use crate::{
     AppError, AppResult,
     config::DeviceSettings,
     mail::Mailer,
-    store::{Login, SESSION_AGE, SharedStore, Store, with_store},
+    store::{Login, SESSION_AGE, SharedStore, Store, hex, with_store},
 };
 use anyhow::{Context, Result, bail, ensure};
 use c2kit_common::{
     DIAGNOSTIC_OUTPUT_LIMIT, DeviceAction, DeviceProvision, VisionSettings, parse_port,
-    valid_device_host, valid_firmware_repo, valid_release,
+    FIRMWARE_TRANSFER_TIMEOUT, MAX_FIRMWARE_ZIP_BYTES, valid_device_host,
 };
 use http_body_util::{BodyExt, Full, LengthLimitError, Limited};
 use hyper::{
@@ -18,7 +18,7 @@ use hyper::{
     service::service_fn,
 };
 use hyper_util::rt::{TokioIo, TokioTimer};
-use openssl::x509::X509;
+use openssl::{sha::Sha256, x509::X509};
 use serde_json::{Value, json};
 use std::{
     convert::Infallible,
@@ -27,7 +27,7 @@ use std::{
     sync::Arc,
     time::Duration,
 };
-use tokio::{fs, net::TcpListener, time::timeout};
+use tokio::{fs, io::AsyncWriteExt, net::TcpListener, time::timeout};
 
 const HTTP_LIMIT: usize = 8192;
 const HTTP_TIMEOUT: Duration = Duration::from_secs(10);
@@ -81,7 +81,6 @@ pub struct Provisioning {
     server: String,
     port: NonZeroU16,
     ca_pem: Option<String>,
-    firmware_repo: Option<String>,
 }
 
 impl Provisioning {
@@ -120,18 +119,10 @@ impl Provisioning {
                 "Provisioning CA must be a PEM certificate or chain of at most 24 KiB."
             );
         }
-        ensure!(
-            config
-                .firmware_repo
-                .as_deref()
-                .is_none_or(valid_firmware_repo),
-            "Set device.firmware_repo to a GitHub owner/repository."
-        );
         Ok(Self {
             server: server.to_owned(),
             port: config.port.context("Missing device TLS port.")?,
             ca_pem,
-            firmware_repo: config.firmware_repo.clone(),
         })
     }
 }
@@ -176,6 +167,34 @@ impl Dashboard {
         }
     }
 
+    async fn upload_firmware(
+        &self, id: i64, token: String, headers: &HeaderMap, body: Incoming,
+    ) -> AppResult<Reply> {
+        let directory = with_store(self.store.clone(), {
+            let token = token.clone();
+            move |store| {
+                let username = store.account(&token, "Sign in to manage firmware.")?;
+                store.firmware_upload_dir(&username, id)
+            }
+        }).await?;
+        if headers.get(header::CONTENT_TYPE).is_none_or(|value| value != "application/zip") {
+            return Err(AppError::Rejected(StatusCode::UNSUPPORTED_MEDIA_TYPE, "Upload a firmware ZIP."));
+        }
+        let bytes = headers.get(header::CONTENT_LENGTH)
+            .and_then(|value| value.to_str().ok()?.parse::<u64>().ok())
+            .ok_or(AppError::Rejected(StatusCode::LENGTH_REQUIRED, "Missing ZIP size."))?;
+        if bytes > MAX_FIRMWARE_ZIP_BYTES {
+            return Err(AppError::Rejected(StatusCode::PAYLOAD_TOO_LARGE, "Firmware ZIP is too large."));
+        }
+        let (archive, sha256) = timeout(FIRMWARE_TRANSFER_TIMEOUT, receive_firmware(directory, body, bytes))
+            .await.map_err(|_| AppError::Rejected(StatusCode::REQUEST_TIMEOUT, "Firmware upload timed out."))??;
+        with_store(self.store.clone(), move |store| {
+            let username = store.account(&token, "Sign in to manage firmware.")?;
+            store.queue_firmware_upload(&username, id, archive, bytes, sha256)?;
+            Ok(no_content())
+        }).await
+    }
+
     async fn handle(&self, request: Request<Incoming>) -> AppResult<Reply> {
         let (parts, body) = request.into_parts();
         if !matches!(parts.method, Method::GET | Method::POST) {
@@ -185,27 +204,6 @@ impl Dashboard {
             ));
         }
 
-        let body = match timeout(HTTP_TIMEOUT, Limited::new(body, HTTP_LIMIT).collect()).await {
-            Ok(Ok(body)) => body.to_bytes(),
-            Ok(Err(error)) if error.is::<LengthLimitError>() => {
-                return Err(AppError::Rejected(
-                    StatusCode::PAYLOAD_TOO_LARGE,
-                    "Request body is too large.",
-                ));
-            }
-            Ok(Err(_)) => {
-                return Err(AppError::Rejected(
-                    StatusCode::BAD_REQUEST,
-                    "Could not read the request body.",
-                ));
-            }
-            Err(_) => {
-                return Err(AppError::Rejected(
-                    StatusCode::REQUEST_TIMEOUT,
-                    "Request body timed out.",
-                ));
-            }
-        };
         let path = parts.uri.to_string();
         let token = session_token(&parts.headers).to_owned();
         if parts.method == Method::GET {
@@ -238,6 +236,32 @@ impl Dashboard {
                 "Request must come from the dashboard origin.",
             ));
         }
+        if let Some(id) = path.strip_prefix("/api/device/firmware/") {
+            let id = id.parse::<i64>().ok().filter(|id| *id > 0)
+                .ok_or(AppError::Rejected(StatusCode::BAD_REQUEST, "Invalid device ID."))?;
+            return self.upload_firmware(id, token, &parts.headers, body).await;
+        }
+        let body = match timeout(HTTP_TIMEOUT, Limited::new(body, HTTP_LIMIT).collect()).await {
+            Ok(Ok(body)) => body.to_bytes(),
+            Ok(Err(error)) if error.is::<LengthLimitError>() => {
+                return Err(AppError::Rejected(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    "Request body is too large.",
+                ));
+            }
+            Ok(Err(_)) => {
+                return Err(AppError::Rejected(
+                    StatusCode::BAD_REQUEST,
+                    "Could not read the request body.",
+                ));
+            }
+            Err(_) => {
+                return Err(AppError::Rejected(
+                    StatusCode::REQUEST_TIMEOUT,
+                    "Request body timed out.",
+                ));
+            }
+        };
         let data = if parts
             .headers
             .get(header::CONTENT_TYPE)
@@ -289,7 +313,6 @@ impl Dashboard {
                     port: provisioning.port,
                     device_key,
                     ca_pem: provisioning.ca_pem.clone(),
-                    firmware_repo: provisioning.firmware_repo.clone(),
                 };
                 Ok(json_reply(
                     StatusCode::OK,
@@ -297,28 +320,6 @@ impl Dashboard {
                 ))
             })
             .await;
-        }
-        if path == "/api/device/firmware" {
-            let configured = self
-                .provisioning
-                .as_ref()
-                .is_some_and(|p| p.firmware_repo.is_some());
-            return with_store(self.store.clone(), move |store| {
-                let username = store.account(&token, "Sign in to manage firmware.")?;
-                if !configured {
-                    return Err(AppError::Rejected(StatusCode::SERVICE_UNAVAILABLE, "Configure the GitHub firmware repository on c2kitd first."));
-                }
-                let id = device_id(&data["id"])?;
-                let tag = field(&data, "tag");
-                let sha256 = field(&data, "archiveSha256");
-                if !valid_release(tag, sha256) {
-                    return Err(AppError::Rejected(StatusCode::BAD_REQUEST, "Enter the release tag and lowercase SHA-256 of sdcard.zip."));
-                }
-                store.queue_job(&username, id, &DeviceAction::FirmwareZip {
-                    tag: tag.to_owned(), sha256: sha256.to_owned(),
-                })?;
-                Ok(no_content())
-            }).await;
         }
         if path == "/api/device/vision" {
             return with_store(self.store.clone(), move |store| {
@@ -451,6 +452,40 @@ fn confirmed_password(data: &Value) -> AppResult<&str> {
         ));
     }
     Ok(password)
+}
+
+async fn receive_firmware(
+    directory: PathBuf, mut body: Incoming, bytes: u64,
+) -> AppResult<(tempfile::NamedTempFile, String)> {
+    let invalid = || AppError::Rejected(StatusCode::BAD_REQUEST, "Upload a complete firmware ZIP.");
+    let magic = b"PK\x03\x04";
+    if bytes < magic.len() as u64 {
+        return Err(invalid());
+    }
+    fs::create_dir_all(&directory).await.context("Create firmware upload directory.")?;
+    let archive = tempfile::NamedTempFile::new_in(directory).context("Create firmware upload.")?;
+    let mut file = fs::File::from_std(archive.reopen().context("Open firmware upload.")?);
+    let mut sha = Sha256::new();
+    let mut received = 0;
+    while let Some(frame) = body.frame().await {
+        let Ok(data) = frame.map_err(|_| invalid())?.into_data() else { continue };
+        let offset = received.min(magic.len() as u64) as usize;
+        let count = data.len().min(magic.len() - offset);
+        if data[..count] != magic[offset..offset + count] {
+            return Err(invalid());
+        }
+        received += data.len() as u64;
+        if received > bytes {
+            return Err(invalid());
+        }
+        sha.update(&data);
+        file.write_all(&data).await.context("Write firmware upload.")?;
+    }
+    if received != bytes {
+        return Err(invalid());
+    }
+    file.flush().await.context("Finish firmware upload.")?;
+    Ok((archive, hex(&sha.finish())))
 }
 
 fn device_id(value: &Value) -> AppResult<i64> {

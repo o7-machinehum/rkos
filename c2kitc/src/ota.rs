@@ -1,5 +1,6 @@
 use anyhow::{Context, Result, ensure};
 use async_zip::base::read1::{ZipOptions, seek::ZipArchiveReader};
+use c2kit_common::{FIRMWARE_TRANSFER_TIMEOUT, MAX_FIRMWARE_ZIP_BYTES};
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::{
     Method, Request, Response, StatusCode, body::Bytes, body::Incoming, header,
@@ -26,7 +27,6 @@ const SPL_OFFSET: u64 = 32 * 1024;
 const ROOT_START: u64 = 48 * 1024 * 1024 / SECTOR;
 const ROOT_SECTORS: u64 = 512 * 1024 * 1024 / SECTOR;
 const MAX_IMAGE_BYTES: u64 = (ROOT_START + ROOT_SECTORS) * SECTOR;
-const MAX_ARCHIVE_BYTES: u64 = MAX_IMAGE_BYTES + 1024 * 1024;
 const ARCHIVE_DIRECTORY: &str = "/boot";
 pub const EXT4_UUID_OFFSET: u64 = 1024 + 104;
 const DISK_SIGNATURE: [u8; 4] = 0x4f544134u32.to_le_bytes();
@@ -489,7 +489,7 @@ async fn upload(request: Request<Incoming>) -> Result<(), (StatusCode, anyhow::E
             StatusCode::LENGTH_REQUIRED,
             anyhow::anyhow!("The ZIP upload size is required."),
         ))?;
-    if !(1..=MAX_ARCHIVE_BYTES).contains(&content_length) {
+    if !(1..=MAX_FIRMWARE_ZIP_BYTES).contains(&content_length) {
         return Err((
             StatusCode::PAYLOAD_TOO_LARGE,
             anyhow::anyhow!("Invalid ZIP upload size."),
@@ -512,7 +512,7 @@ async fn receive_zip(mut reader: impl AsyncRead + Unpin, expected: Option<[u8; 3
     );
     let stat = unsafe { stat.assume_init() };
     let available = u128::from(stat.f_bavail) * u128::from(stat.f_frsize);
-    let limit = available.saturating_sub(4 * 1024 * 1024).min(MAX_ARCHIVE_BYTES.into()) as u64;
+    let limit = available.saturating_sub(4 * 1024 * 1024).min(MAX_FIRMWARE_ZIP_BYTES.into()) as u64;
     let mut file = File::from_std(archive);
     let mut hash = Sha256::new();
     let mut buffer = vec![0; 32 * 1024];
@@ -551,7 +551,7 @@ pub async fn install_zip(
             anyhow::anyhow!("An upload is in progress."),
         )
     })?;
-    let file = timeout(Duration::from_secs(300), receive_zip(reader, expected))
+    let file = timeout(FIRMWARE_TRANSFER_TIMEOUT, receive_zip(reader, expected))
         .await
         .map_err(|error| (StatusCode::REQUEST_TIMEOUT, error.into()))?
         .map_err(bad_request)?;
@@ -560,7 +560,7 @@ pub async fn install_zip(
         max_cd_num_files_load: 1,
         max_cd_size_in_bytes: 128 * 1024,
         max_uncompressed_size_per_file: MAX_IMAGE_BYTES,
-        max_compressed_size_per_file: MAX_ARCHIVE_BYTES,
+        max_compressed_size_per_file: MAX_FIRMWARE_ZIP_BYTES,
         ..ZipOptions::untrusted()
     };
     let mut archive = ZipArchiveReader::open_with_options(BufReader::new(file).compat(), options)

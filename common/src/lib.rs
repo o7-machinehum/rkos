@@ -13,7 +13,8 @@ pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 pub const DEVICE_PROTOCOL: u8 = 2;
 pub const VISION_TRIGGER_LIMIT: usize = 24;
 pub const DIAGNOSTIC_OUTPUT_LIMIT: usize = 1024;
-pub const FIRMWARE_ARCHIVE_NAME: &str = "sdcard.zip";
+pub const MAX_FIRMWARE_ZIP_BYTES: u64 = 561 * 1024 * 1024;
+pub const FIRMWARE_TRANSFER_TIMEOUT: Duration = Duration::from_secs(300);
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -45,8 +46,8 @@ pub struct DeviceJob {
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum DeviceAction {
-    FirmwareZip {
-        tag: String,
+    FirmwareUpload {
+        bytes: u64,
         sha256: String,
     },
     Vision {
@@ -154,17 +155,6 @@ pub struct JobResult {
     pub detail: String,
 }
 
-pub fn valid_release(tag: &str, digest: &str) -> bool {
-    !tag.is_empty()
-        && tag.len() <= 100
-        && tag != "."
-        && tag != ".."
-        && tag
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
-        && valid_token(digest.as_bytes())
-}
-
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct DeviceProvision {
@@ -173,8 +163,6 @@ pub struct DeviceProvision {
     pub device_key: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ca_pem: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub firmware_repo: Option<String>,
 }
 
 impl DeviceProvision {
@@ -200,20 +188,6 @@ pub fn valid_device_host(host: &str) -> bool {
                     .bytes()
                     .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
         })
-}
-
-pub fn valid_firmware_repo(repo: &str) -> bool {
-    let valid_part = |part: &str| {
-        !part.is_empty()
-            && part != "."
-            && part != ".."
-            && part.len() <= 100
-            && part
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
-    };
-    repo.split_once('/')
-        .is_some_and(|(owner, name)| valid_part(owner) && valid_part(name))
 }
 
 pub fn valid_token(token: &[u8]) -> bool {
