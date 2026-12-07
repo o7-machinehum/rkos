@@ -37,9 +37,9 @@ main {
 .logo {
   width: 24rem;
   max-width: 100%;
-  height: auto;
   margin-bottom: 1.5rem;
 }
+.logo img { display: block; width: 100%; height: auto; }
 
 .mono, code { font-family: ui-monospace, monospace; }
 .auth { width: 100%; max-width: 25rem; }

@@ -335,7 +335,7 @@ async function refresh() {
     if (id !== refreshId) return;
     if (error.status === 401) {
       const expired = page === "dashboard" || page === "provision";
-      show("login");
+      show(expired ? "login" : window.history.state?.authPage ?? "login");
       if (expired) notify("Your session expired. Sign in again.");
     } else {
       if (!page) show("login");
@@ -392,12 +392,30 @@ if (emailLink.has("verify-email")) show("verify-email");
 else if (emailLink.has("reset-password")) show("reset-password");
 else refresh();
 
-byId("show-register").addEventListener("click", () => show("register"));
-byId("show-login").addEventListener("click", () => show("login"));
-byId("show-about").addEventListener("click", () => show("about"));
-byId("close-about").addEventListener("click", () => show("login"));
-byId("show-recover").addEventListener("click", () => show("recover"));
-byId("cancel-recover").addEventListener("click", () => show("login"));
+function openAuthPage(next) {
+  window.history.pushState({ authPage: next }, "");
+  show(next);
+}
+
+byId("show-register").addEventListener("click", () => openAuthPage("register"));
+byId("show-about").addEventListener("click", () => openAuthPage("about"));
+byId("show-recover").addEventListener("click", () => openAuthPage("recover"));
+document.querySelector(".logo").addEventListener("click", (event) => {
+  if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+  if (window.history.state?.authPage) {
+    event.preventDefault();
+    window.history.back();
+  } else if (page === "verify-email" || page === "reset-password") {
+    event.preventDefault();
+    clearEmailLink();
+    show("login");
+  }
+});
+window.addEventListener("popstate", ({ state }) => {
+  if (["login", "register", "about", "recover"].includes(page)) {
+    show(state?.authPage ?? "login");
+  }
+});
 
 onClick("confirm-email", async () => {
   await request("/api/verify-email", { token: emailLink.get("verify-email") });
@@ -415,6 +433,7 @@ onSubmit("login-form", async (data) => {
 });
 onSubmit("register-form", async (data) => {
   await request("/api/register", data);
+  window.history.replaceState(null, "");
   show("login");
   byId("login-form").elements.email.value = data.email;
   notify("If this is a new account, check your email for a verification link.");
