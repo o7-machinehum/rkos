@@ -162,19 +162,6 @@
               </form>
               <p id="firmware-state" role="status"></p>
             </section>
-            <section id="models-panel" class="settings-section" aria-labelledby="models-heading" data-requires-online hidden>
-              <h3 id="models-heading">Models</h3>
-              <p id="model-status"></p>
-              <form id="model-form" class="settings-form" hidden>
-                <label class="settings-full settings-checkbox"><input name="enabled" type="checkbox"> Run YOLOv5 object detection</label>
-                <label>Model <select name="model"><option value="nano">Nano · faster</option><option value="detail">Detail · 640-pixel input</option></select></label>
-                <label>Trigger class <select name="trigger"><option value="">None</option></select></label>
-                <button id="queue-model" class="settings-action" type="submit">Save model settings</button>
-              </form>
-              <p id="model-job" role="status"></p>
-              <ul id="model-detections"></ul>
-              <ul id="model-triggers" aria-label="Recent detection triggers"></ul>
-            </section>
             <section class="settings-section" aria-labelledby="diagnostics-heading" data-requires-online hidden>
               <h3 id="diagnostics-heading">Remote Shell</h3>
               <p id="diagnostic-status" role="status"></p>

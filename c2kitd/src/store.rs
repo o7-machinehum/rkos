@@ -7,8 +7,7 @@ use argon2::{
     Argon2, Params, PasswordHash, PasswordHasher, PasswordVerifier, password_hash::SaltString,
 };
 use c2kit_common::{
-    CHECKIN_INTERVAL, DeviceAction, DeviceJob, JobResult, VisionReport,
-    valid_token,
+    CHECKIN_INTERVAL, DeviceAction, DeviceJob, JobResult, valid_token,
 };
 use hyper::StatusCode;
 use openssl::{rand::rand_bytes, sha::sha256};
@@ -229,19 +228,8 @@ impl Store {
                 detail TEXT NOT NULL DEFAULT ''
             );
             CREATE INDEX IF NOT EXISTS device_jobs_device ON device_jobs(device_id, id);
-            CREATE TABLE IF NOT EXISTS device_vision (
-                device_id INTEGER PRIMARY KEY REFERENCES devices(id) ON DELETE CASCADE,
-                report TEXT NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS device_triggers (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                device_id INTEGER NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
-                session TEXT NOT NULL,
-                sequence INTEGER NOT NULL,
-                payload TEXT NOT NULL,
-                received INTEGER NOT NULL,
-                UNIQUE(device_id, session, sequence)
-            );
+            UPDATE device_jobs SET state = 'failed', detail = 'Model selection removed'
+                WHERE state = 'queued' AND json_extract(action, '$.type') = 'vision';
         ",
         )?;
         if old_devices {
@@ -494,15 +482,11 @@ impl Store {
         let mut query = self.db.prepare(
             "
             SELECT d.id, d.last_seen, d.connected_at, d.address, d.specs, d.name,
-                   j.state, j.detail, j.action, v.report,
-                   (SELECT json_group_array(json_object('received', recent.received,
-                                              'detection', json(recent.payload)))
-                    FROM (SELECT received, payload FROM device_triggers
-                          WHERE device_id = d.id ORDER BY id DESC LIMIT 8) AS recent)
+                   j.state, j.detail, j.action
             FROM devices d LEFT JOIN device_jobs j ON j.id = (
                 SELECT max(id) FROM device_jobs
-                WHERE device_id = d.id AND json_extract(action, '$.type') != 'diagnostic'
-            ) LEFT JOIN device_vision v ON v.device_id = d.id
+                WHERE device_id = d.id AND json_extract(action, '$.type') = 'firmware_upload'
+            )
             WHERE d.username = ?1 ORDER BY d.id
         ",
         )?;
@@ -516,10 +500,6 @@ impl Store {
                 let action = row
                     .get::<_, Option<String>>(8)?
                     .and_then(|text| serde_json::from_str::<Value>(&text).ok());
-                let vision = row
-                    .get::<_, Option<String>>(9)?
-                    .and_then(|text| serde_json::from_str::<VisionReport>(&text).ok());
-                let triggers = row.get::<_, String>(10)?;
                 Ok(json!({
                     "id": row.get::<_, i64>(0)?,
                     "name": row.get::<_, String>(5)?,
@@ -531,8 +511,6 @@ impl Store {
                     "jobState": row.get::<_, Option<String>>(6)?,
                     "jobDetail": row.get::<_, Option<String>>(7)?,
                     "jobType": action.as_ref().and_then(|value| value["type"].as_str()),
-                    "vision": vision,
-                    "triggers": serde_json::from_str::<Value>(&triggers).unwrap_or_default(),
                 }))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -646,16 +624,6 @@ impl Store {
         Ok(receiver)
     }
 
-    pub fn queue_job(&self, username: &str, id: i64, action: &DeviceAction) -> AppResult<()> {
-        let exists = self.db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM devices WHERE username = ?1 AND id = ?2)",
-            params![username, id], |row| row.get::<_, bool>(0),
-        )?;
-        require_device(usize::from(exists))?;
-        enqueue(&self.db, id, action)?;
-        Ok(())
-    }
-
     pub fn firmware_upload_dir(&self, username: &str, id: i64) -> AppResult<PathBuf> {
         let status = self.db.query_row(
             "SELECT CASE WHEN json_valid(specs) THEN json_type(specs, '$.firmware_upload') IS 'true' ELSE 0 END,
@@ -744,7 +712,6 @@ impl Store {
         &self,
         key: &str,
         report: Option<JobResult>,
-        vision: Option<VisionReport>,
     ) -> AppResult<Option<DeviceJob>> {
         let device_id = self
             .db
@@ -757,37 +724,6 @@ impl Store {
         let Some(device_id) = device_id else {
             return Ok(None);
         };
-        if let Some(mut vision) = vision {
-            if let Some(session) = vision.session.take() {
-                let mut count = 0;
-                for event in vision.triggers.drain(..) {
-                    let payload = serde_json::to_string(&event.detection)
-                        .context("Encode detection trigger.")?;
-                    count += self.db.execute(
-                        "INSERT INTO device_triggers (device_id, session, sequence, payload, received)
-                        VALUES (?1, ?2, ?3, ?4, ?5)
-                        ON CONFLICT(device_id, session, sequence) DO NOTHING",
-                        params![device_id, session, event.sequence, payload, unix_time()],
-                    )?;
-                }
-                if count != 0 {
-                    self.db.execute(
-                        "DELETE FROM device_triggers WHERE device_id = ?1 AND id IN (
-                            SELECT id FROM device_triggers WHERE device_id = ?1
-                            ORDER BY id DESC LIMIT -1 OFFSET 32
-                        )",
-                        [device_id],
-                    )?;
-                }
-            }
-            let encoded = serde_json::to_string(&vision).context("Encode model report.")?;
-            self.db.execute(
-                "INSERT INTO device_vision (device_id, report) VALUES (?1, ?2)
-                ON CONFLICT(device_id) DO UPDATE SET report = excluded.report
-                WHERE report <> excluded.report",
-                params![device_id, encoded],
-            )?;
-        }
         if let Some(report) = report {
             let state = if report.success { "complete" } else { "failed" };
             let action: Option<String> = self.db.query_row(

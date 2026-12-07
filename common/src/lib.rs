@@ -12,20 +12,16 @@ pub const DEVICE_REPLY: &[u8] = b"OK\n";
 pub const CHECKIN_INTERVAL: Duration = Duration::from_secs(15);
 pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 pub const DEVICE_PROTOCOL: u8 = 2;
-pub const VISION_TRIGGER_LIMIT: usize = 24;
 pub const MAX_FIRMWARE_ZIP_BYTES: u64 = 561 * 1024 * 1024;
 pub const FIRMWARE_TRANSFER_TIMEOUT: Duration = Duration::from_secs(300);
 
 #[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
 pub struct CheckIn {
     pub protocol: u8,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub specs: Option<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result: Option<JobResult>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub vision: Option<VisionReport>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -50,101 +46,9 @@ pub enum DeviceAction {
         bytes: u64,
         sha256: String,
     },
-    Vision {
-        settings: VisionSettings,
-    },
     Diagnostic {
         command: String,
     },
-}
-
-#[derive(Clone, Copy, Default, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct VisionSettings {
-    pub enabled: bool,
-    pub trigger_class: Option<u8>,
-    #[serde(default)]
-    pub model: VisionModel,
-}
-
-#[derive(Clone, Copy, Default, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum VisionModel {
-    #[default]
-    Nano,
-    Detail,
-}
-
-#[derive(Clone, Copy, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct Detection {
-    pub class_id: u8,
-    pub confidence: u16,
-    /// Left, top, right, bottom, scaled from 0 to 1000.
-    pub bounds: [u16; 4],
-}
-
-impl Detection {
-    pub fn valid(&self) -> bool {
-        let [left, top, right, bottom] = self.bounds;
-        self.class_id < 80
-            && (250..=1000).contains(&self.confidence)
-            && left < right
-            && right <= 1000
-            && top < bottom
-            && bottom <= 1000
-    }
-}
-
-#[derive(Clone, Copy, Default, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum VisionStatus {
-    #[default]
-    Disabled,
-    WaitingForCamera,
-    Detecting,
-    WorkerFailed,
-}
-
-#[derive(Clone, Default, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct VisionReport {
-    pub settings: VisionSettings,
-    pub status: VisionStatus,
-    pub detections: Vec<Detection>,
-    pub trigger_count: u64,
-    pub latest_trigger: Option<Detection>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub session: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub triggers: Vec<DetectionTrigger>,
-}
-
-#[derive(Clone, Copy, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct DetectionTrigger {
-    pub sequence: u32,
-    pub detection: Detection,
-}
-
-impl VisionReport {
-    pub fn valid(&self) -> bool {
-        self.settings.trigger_class.is_none_or(|class| class < 80)
-            && self.detections.len() <= 16
-            && self.detections.iter().all(Detection::valid)
-            && self.latest_trigger.as_ref().is_none_or(Detection::valid)
-            && self
-                .session
-                .as_ref()
-                .is_none_or(|id| valid_token(id.as_bytes()))
-            && self.triggers.len() <= VISION_TRIGGER_LIMIT
-            && (self.triggers.is_empty() || self.session.is_some())
-            && self.triggers.iter().all(|event| {
-                event.sequence != 0
-                    && u64::from(event.sequence) <= self.trigger_count
-                    && event.detection.valid()
-            })
-    }
 }
 
 #[derive(Deserialize, Serialize, Clone)]

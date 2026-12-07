@@ -6,7 +6,7 @@ use crate::{
 };
 use anyhow::{Context, Result, bail, ensure};
 use c2kit_common::{
-    DeviceAction, DeviceProvision, VisionSettings, parse_port,
+    DeviceProvision, parse_port,
     FIRMWARE_TRANSFER_TIMEOUT, MAX_FIRMWARE_ZIP_BYTES, valid_device_host,
 };
 use http_body_util::{BodyExt, Full, LengthLimitError, Limited};
@@ -326,24 +326,6 @@ impl Dashboard {
                     StatusCode::OK,
                     json!({"id": id, "bundle": bundle}),
                 ))
-            })
-            .await;
-        }
-        if path == "/api/device/vision" {
-            return with_store(self.store.clone(), move |store| {
-                let username = store.account(&token, "Sign in to manage models.")?;
-                let id = device_id(&data["id"])?;
-                let settings: VisionSettings = serde_json::from_value(data["settings"].clone())
-                    .ok()
-                    .filter(|settings: &VisionSettings| {
-                        settings.trigger_class.is_none_or(|class| class < 80)
-                    })
-                    .ok_or(AppError::Rejected(
-                        StatusCode::BAD_REQUEST,
-                        "Invalid model settings.",
-                    ))?;
-                store.queue_job(&username, id, &DeviceAction::Vision { settings })?;
-                Ok(no_content())
             })
             .await;
         }

@@ -32,7 +32,6 @@ mod diagnostics;
 mod network_ota;
 mod ota;
 mod provision;
-mod vision;
 
 fn device_specs(local_ip: Option<IpAddr>) -> Value {
     let mut host = MaybeUninit::<libc::utsname>::zeroed();
@@ -168,7 +167,6 @@ async fn monitor(
         protocol: DEVICE_PROTOCOL,
         specs: Some(device_specs(local_ip)),
         result: report.clone(),
-        vision: vision::report().await,
     })?;
     let reply = check_in(&mut stream, &format!("{key} {first}\n")).await?;
     println!("Device connected over TLS.");
@@ -206,17 +204,6 @@ async fn monitor(
                         },
                     });
                 }
-                DeviceAction::Vision { settings } => {
-                    let applied = vision::configure(settings).await;
-                    report = Some(JobResult {
-                        id: job.id,
-                        success: applied.is_ok(),
-                        detail: applied.map_or_else(
-                            |error| error.to_string(),
-                            |_| "Model settings saved.".into(),
-                        ),
-                    });
-                }
                 DeviceAction::FirmwareUpload { bytes, sha256 } => {
                     ensure!(
                         (1..=MAX_FIRMWARE_ZIP_BYTES).contains(&bytes),
@@ -250,7 +237,6 @@ async fn monitor(
             protocol: DEVICE_PROTOCOL,
             specs: Some(device_specs(local_ip)),
             result: report.clone(),
-            vision: vision::report().await,
         })?;
         reply = check_in(&mut stream, &format!("{key} {frame}\n"))
             .await?
@@ -369,7 +355,6 @@ async fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     let result = if arg.as_deref() == Some(std::ffi::OsStr::new("--ota")) {
-        vision::initialize().await;
         tokio::spawn(managed());
         ota::serve().await
     } else {

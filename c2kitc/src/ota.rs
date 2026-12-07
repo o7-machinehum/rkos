@@ -19,7 +19,6 @@ use tokio::{
 use tokio_util::{compat::{FuturesAsyncReadCompatExt, TokioAsyncReadCompatExt}, io::StreamReader};
 
 const ADDRESS: &str = "192.168.77.1:8080";
-const CAMERA_ORIGIN: &str = "http://192.168.77.1";
 const DISK: &str = "/dev/mmcblk0";
 const UPDATE_FILE: &str = "/boot/sdcard.img";
 const SECTOR: u64 = 512;
@@ -40,7 +39,7 @@ const DASHBOARD: &str = r#"<!doctype html>
 <title>Rookit Labs Software Update</title>
 <link rel="stylesheet" href="/style.css">
 <h1>Rookit Labs Software Update</h1>
-<nav><a href="/setup">Device setup</a> · <a href="/models">Models</a></nav>
+<nav><a href="/setup">Device setup</a></nav>
 <form id="upload">
   <div id="local-image">
     <label for="image">Select a firmware ZIP</label>
@@ -286,57 +285,6 @@ async fn handle(request: Request<Incoming>) -> Result<Response<Full<Bytes>>, Inf
                 include_str!("dashboard-link.js").into(),
             ));
         }
-        (&Method::GET, "/models") => {
-            return Ok(response(
-                StatusCode::OK,
-                "text/html; charset=utf-8",
-                include_str!("models.html").into(),
-            ));
-        }
-        (&Method::GET, path @ ("/models/status" | "/models/preview")) if local_host(&request) => {
-            let preview = path == "/models/preview";
-            if preview
-                && !request
-                    .headers()
-                    .get(header::ORIGIN)
-                    .is_some_and(|origin| origin == CAMERA_ORIGIN)
-            {
-                return Ok(response(
-                    StatusCode::FORBIDDEN,
-                    "text/plain",
-                    "Open the camera dashboard for model images.".into(),
-                ));
-            }
-            let (report, frame) = if preview {
-                crate::vision::preview().await
-            } else {
-                (crate::vision::report().await, None)
-            };
-            let labels = fs::read_to_string(crate::vision::LABELS)
-                .await
-                .unwrap_or_default();
-            let json = serde_json::json!({
-                "report": report,
-                "labels": labels.lines().collect::<Vec<_>>(),
-                "frame": frame.as_deref().map(openssl::base64::encode_block),
-            });
-            let mut reply = response(StatusCode::OK, "application/json", json.to_string());
-            reply.headers_mut().insert(
-                header::CACHE_CONTROL,
-                header::HeaderValue::from_static("no-store"),
-            );
-            if preview {
-                reply.headers_mut().insert(
-                    header::ACCESS_CONTROL_ALLOW_ORIGIN,
-                    header::HeaderValue::from_static(CAMERA_ORIGIN),
-                );
-            }
-            return Ok(reply);
-        }
-        (&Method::POST, "/models/settings") => match configure_vision(request).await {
-            Ok(()) => (StatusCode::OK, "Model settings saved.".into()),
-            Err((status, error)) => (status, error.to_string()),
-        },
         (&Method::POST, "/setup") => match provision_device(request).await {
             Ok(()) => (
                 StatusCode::OK,
@@ -373,24 +321,6 @@ fn local_host(request: &Request<Incoming>) -> bool {
         .headers()
         .get(header::HOST)
         .is_some_and(|host| host == ADDRESS)
-}
-
-async fn configure_vision(request: Request<Incoming>) -> Result<(), (StatusCode, anyhow::Error)> {
-    if !local_host(&request)
-        || !request
-            .headers()
-            .get(header::ORIGIN)
-            .is_some_and(|origin| origin == "http://192.168.77.1:8080")
-    {
-        return Err((
-            StatusCode::FORBIDDEN,
-            anyhow::anyhow!("Open Models directly on the device’s USB page."),
-        ));
-    }
-    let request = read_json(request, 1024).await?;
-    crate::vision::configure(request)
-        .await
-        .map_err(|error| (StatusCode::BAD_REQUEST, error))
 }
 
 async fn read_json<T: serde::de::DeserializeOwned>(

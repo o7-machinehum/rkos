@@ -152,23 +152,19 @@ async fn monitor(
         {
             return Ok(());
         }
-        let (specs, mut report, vision, modern) = match data {
+        let (specs, mut report, modern) = match data {
             Some(value) if value.get("protocol").is_some() => {
                 let Ok(checkin) = serde_json::from_value::<CheckIn>(value) else {
                     return Ok(());
                 };
                 if checkin.protocol != DEVICE_PROTOCOL
                     || checkin.specs.as_ref().is_some_and(|s| !s.is_object())
-                    || checkin
-                        .vision
-                        .as_ref()
-                        .is_some_and(|vision| !vision.valid())
                 {
                     return Ok(());
                 }
-                (checkin.specs, checkin.result, checkin.vision, true)
+                (checkin.specs, checkin.result, true)
             }
-            data => (data, None, None, false),
+            data => (data, None, false),
         };
         let live_result = if report.as_ref().is_some_and(|result| result.id == LIVE_DIAGNOSTIC_ID) {
             let Some(reply) = diagnostic_reply.take() else { return Ok(()) };
@@ -193,7 +189,7 @@ async fn monitor(
                 if !store.check_in(&key, &address, first, specs.as_deref())? {
                     return Ok(None);
                 }
-                let mut job = if modern { store.device_job(&key, report, vision)? } else { None };
+                let mut job = if modern { store.device_job(&key, report)? } else { None };
                 let firmware = if let Some(DeviceJob { id, action: DeviceAction::FirmwareUpload { bytes, .. } }) = &job {
                     let file = store.firmware_file(*id, *bytes)?.map(|file| (file, *bytes));
                     if file.is_none() {

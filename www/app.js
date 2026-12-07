@@ -8,23 +8,11 @@ let refreshId = 0;
 let devices = [];
 let selectedDevice;
 let enrollment;
-let modelDraftDevice;
-const cocoLabels = (
-  "person|bicycle|car|motorcycle|airplane|bus|train|truck|boat|traffic light|fire hydrant|stop sign|parking meter|bench|bird|cat|dog|horse|sheep|cow|" +
-  "elephant|bear|zebra|giraffe|backpack|umbrella|handbag|tie|suitcase|frisbee|skis|snowboard|sports ball|kite|baseball bat|baseball glove|" +
-  "skateboard|surfboard|tennis racket|bottle|wine glass|cup|fork|knife|spoon|bowl|banana|apple|sandwich|orange|broccoli|carrot|hot dog|pizza|donut|" +
-  "cake|chair|couch|potted plant|bed|dining table|toilet|tv|laptop|mouse|remote|keyboard|cell phone|microwave|oven|toaster|sink|refrigerator|" +
-  "book|clock|vase|scissors|teddy bear|hair drier|toothbrush"
-).split("|");
-const modelForm = byId("model-form");
 const diagnosticForm = byId("diagnostic-form");
 const diagnosticInput = diagnosticForm.elements.command;
 const diagnosticTranscripts = new Map();
 let diagnosticHistoryIndex = null;
 let diagnosticDraft = "";
-cocoLabels.forEach((label, id) => modelForm.elements.trigger.add(new Option(label, id)));
-modelForm.addEventListener("input", () => { modelDraftDevice = selectedDevice; });
-
 class DeviceTabClosedError extends Error {}
 
 function notify(text = "", error = false) {
@@ -56,7 +44,7 @@ function show(next) {
     devices = [];
     diagnosticTranscripts.clear();
     clearDiagnosticInput();
-    selectedDevice = enrollment = modelDraftDevice = undefined;
+    selectedDevice = enrollment = undefined;
     byId("device-list").replaceChildren();
   }
   notify();
@@ -161,7 +149,6 @@ function renderSelection() {
   byId("firmware-help").hidden = zipSupported;
   byId("firmware-help").textContent = "Update the device over USB to enable Cloud ZIP uploads.";
   byId("queue-firmware").disabled = firmwareForm.dataset.uploading === "true" || device.jobState === "queued";
-  renderModels(device, jobMessage);
   renderDiagnostics(device);
 }
 
@@ -278,38 +265,6 @@ for (const tab of deviceTabs) {
     selectDeviceTab(next);
     next.focus();
   });
-}
-
-function renderModels(device, jobMessage) {
-  const { vision } = device;
-  modelForm.hidden = !vision;
-  byId("queue-model").disabled = device.jobState === "queued";
-  byId("model-job").textContent = device.jobType === "vision" ? jobMessage : "";
-  const status = {
-    disabled: "Disabled",
-    waiting_for_camera: "Waiting for stereo capture",
-    detecting: "Detecting objects",
-    worker_failed: "Inference failed. See the device log.",
-  };
-  byId("model-status").textContent = vision
-    ? (device.online ? status[vision.status] : "Offline. Showing last report.")
-    : "No model support reported by this device.";
-  if (vision && modelDraftDevice !== device.id) {
-    modelForm.elements.enabled.checked = vision.settings.enabled;
-    modelForm.elements.model.value = vision.settings.model ?? "nano";
-    modelForm.elements.trigger.value = vision.settings.trigger_class ?? "";
-  }
-  const rows = (vision?.detections || []).map(item => {
-    const row = document.createElement("li");
-    row.textContent = `${cocoLabels[item.class_id]} · ${item.confidence / 10}%`;
-    return row;
-  });
-  byId("model-detections").replaceChildren(...rows);
-  byId("model-triggers").replaceChildren(...(device.triggers || []).map(event => {
-    const row = document.createElement("li");
-    row.textContent = `${dateText(event.received)} · ${cocoLabels[event.detection.class_id]} trigger`;
-    return row;
-  }));
 }
 
 function renderDevices(data) {
@@ -526,26 +481,6 @@ diagnosticForm.addEventListener("submit", async (event) => {
     diagnosticInput.focus();
   }
 });
-modelForm.addEventListener("submit", async (event) => {
-  event.preventDefault();
-  const id = selectedDevice;
-  const trigger = modelForm.elements.trigger.value;
-  const settings = {
-    enabled: modelForm.elements.enabled.checked,
-    model: modelForm.elements.model.value,
-    trigger_class: trigger === "" ? null : Number(trigger),
-  };
-  byId("queue-model").disabled = true;
-  try {
-    await request("/api/device/vision", { id, settings });
-    modelDraftDevice = undefined;
-    await refresh();
-  } catch (error) {
-    byId("queue-model").disabled = false;
-    notify(error.message, true);
-  }
-});
-
 onClick("sign-out", async () => {
   await request("/api/logout", {});
   show("login");
@@ -630,7 +565,6 @@ byId("device-list").addEventListener("click", async (event) => {
   const id = Number(button.closest(".device-row").dataset.id);
   if (button.classList.contains("select-device")) {
     if (selectedDevice !== id) {
-      modelDraftDevice = undefined;
       clearDiagnosticInput();
       selectedDevice = id;
       selectDeviceTab(byId("cloud-tab"));
