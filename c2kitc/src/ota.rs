@@ -38,10 +38,7 @@ const DASHBOARD: &str = r#"<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Rookit Labs Software Update</title>
-<style>
-body { font: 1rem system-ui, sans-serif; max-width: 36rem; margin: 4rem auto; padding: 0 1rem; }
-input, button { font: inherit; margin-bottom: 1rem; }
-</style>
+<link rel="stylesheet" href="/style.css">
 <h1>Rookit Labs Software Update</h1>
 <nav><a href="/setup">Device setup</a> · <a href="/models">Models</a></nav>
 <form id="upload">
@@ -273,6 +270,13 @@ async fn handle(request: Request<Incoming>) -> Result<Response<Full<Bytes>>, Inf
                 StatusCode::OK,
                 "text/html; charset=utf-8",
                 include_str!("password.html").into(),
+            ));
+        }
+        (&Method::GET, "/style.css") => {
+            return Ok(response(
+                StatusCode::OK,
+                "text/css; charset=utf-8",
+                include_str!("style.css").into(),
             ));
         }
         (&Method::GET, "/dashboard-link.js") => {
