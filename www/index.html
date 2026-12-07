@@ -49,7 +49,14 @@
         <label>Email <input name="email" type="email" autocomplete="username" maxlength="254" required></label>
         <label>Password <input name="password" type="password" autocomplete="new-password" minlength="8" maxlength="128" required></label>
         <label>Confirm password <input name="password_confirmation" type="password" autocomplete="new-password" minlength="8" maxlength="128" required></label>
-        <button>Create an account</button>
+        <fieldset id="registration-terms" hidden disabled>
+          <legend>Terms of Service</legend>
+          <div id="terms-document" tabindex="0" role="region" aria-label="Terms of Service"></div>
+          <input type="hidden" name="terms_version">
+          <label><input type="checkbox" name="accepted" value="yes" required> I accept the Terms of Service.</label>
+          <label><input type="checkbox" name="lawful_use" value="yes" required> I agree to use c2kit only for lawful purposes.</label>
+        </fieldset>
+        <button disabled>Create an account</button>
       </form>
     </section>
 

@@ -26,6 +26,7 @@ use std::{
 use tokio::sync::{Mutex, oneshot};
 
 pub const SESSION_AGE: i64 = 8 * 60 * 60;
+pub const TERMS_VERSION: &str = "1";
 
 pub enum Login {
     Session(String),
@@ -204,6 +205,12 @@ impl Store {
                 username TEXT NOT NULL REFERENCES accounts(username),
                 expires INTEGER NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS terms_acceptances (
+                username TEXT NOT NULL REFERENCES accounts(username) ON DELETE CASCADE,
+                version TEXT NOT NULL,
+                accepted_at INTEGER NOT NULL,
+                PRIMARY KEY (username, version)
+            );
             CREATE TABLE IF NOT EXISTS devices (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 name TEXT NOT NULL DEFAULT '',
@@ -284,7 +291,12 @@ impl Store {
         Ok(store)
     }
 
-    pub fn register(&mut self, address: &str, password: &str) -> AppResult<Option<EmailLink>> {
+    pub fn register(
+        &mut self,
+        address: &str,
+        password: &str,
+        terms_version: Option<&str>,
+    ) -> AppResult<Option<EmailLink>> {
         validate_password(password)?;
         self.registrations
             .check(12, "Too many signup requests. Try again in a minute.")?;
@@ -300,6 +312,12 @@ impl Store {
         )?;
         if rows == 0 {
             return Ok(None);
+        }
+        if let Some(version) = terms_version {
+            tx.execute(
+                "INSERT INTO terms_acceptances (username, version, accepted_at) VALUES (?1, ?2, ?3)",
+                params![username, version, unix_time()],
+            )?;
         }
         let link = Self::issue_link(&tx, &username, Purpose::Verify)?;
         tx.commit()?;
@@ -852,17 +870,27 @@ mod tests {
     fn email_verification_and_password_reset_are_single_use() {
         let mut store = Store::open(Path::new(":memory:")).unwrap();
         let signup = store
-            .register("camera@example.com", "initial password")
+            .register("camera@example.com", "initial password", Some(TERMS_VERSION))
             .ok()
             .flatten()
             .unwrap();
         assert!(
             store
-                .register("CAMERA@example.com", "duplicate password")
+                .register("CAMERA@example.com", "duplicate password", None)
                 .ok()
                 .unwrap()
                 .is_none()
         );
+        let (version, accepted_at): (String, i64) = store
+            .db
+            .query_row(
+                "SELECT version, accepted_at FROM terms_acceptances WHERE username = ?1",
+                ["camera@example.com"],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(version, TERMS_VERSION);
+        assert!(accepted_at > 0);
         assert!(matches!(
             store.login("CAMERA@example.com", "initial password", ""),
             Ok(Login::Verify(None))

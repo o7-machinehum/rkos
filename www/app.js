@@ -60,6 +60,27 @@ function show(next) {
     byId("device-list").replaceChildren();
   }
   notify();
+  if (next === "register") loadRegistrationTerms(refreshId);
+}
+
+async function loadRegistrationTerms(id) {
+  const form = byId("register-form");
+  const panel = byId("registration-terms");
+  const submit = form.querySelector("button");
+  submit.disabled = panel.hidden = panel.disabled = true;
+  form.elements.accepted.checked = form.elements.lawful_use.checked = false;
+  try {
+    const terms = await request("/api/terms");
+    if (id !== refreshId) return;
+    if (terms) {
+      form.elements.terms_version.value = terms.version;
+      byId("terms-document").textContent = terms.text;
+      panel.hidden = panel.disabled = false;
+    }
+    submit.disabled = false;
+  } catch (error) {
+    if (id === refreshId) notify(error.message, true);
+  }
 }
 
 async function request(path, payload) {
@@ -432,7 +453,11 @@ onSubmit("login-form", async (data) => {
   }
 });
 onSubmit("register-form", async (data) => {
-  await request("/api/register", data);
+  await request("/api/register", {
+    ...data,
+    accepted: data.accepted === "yes",
+    lawful_use: data.lawful_use === "yes",
+  });
   window.history.replaceState(null, "");
   show("login");
   byId("login-form").elements.email.value = data.email;

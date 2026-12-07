@@ -91,6 +91,22 @@ button:hover:enabled { filter: brightness(.92); }
 }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
+#register { max-width: 42rem; }
+#register form { max-width: none; }
+#register-form > label, #register-form > button { max-width: 19rem; }
+#registration-terms { width: 100%; min-width: 0; margin: 0; padding: 0; border: 0; text-align: left; }
+#registration-terms legend { font-weight: 600; padding: 0; }
+#terms-document {
+  max-height: 50vh;
+  overflow: auto;
+  white-space: pre-wrap;
+  padding: 1rem;
+  margin-bottom: 1rem;
+  border: 1px solid var(--line);
+}
+#registration-terms label + label { margin-top: .45rem; }
+#registration-terms input[type="checkbox"] { display: inline; width: auto; min-height: 0; margin: 0 .35rem 0 0; }
+
 main.signed-in {
   max-width: none;
   padding: 0;

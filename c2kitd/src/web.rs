@@ -2,7 +2,7 @@ use crate::{
     AppError, AppResult,
     config::DeviceSettings,
     mail::Mailer,
-    store::{Login, SESSION_AGE, SharedStore, Store, hex, with_store},
+    store::{Login, SESSION_AGE, SharedStore, Store, TERMS_VERSION, hex, with_store},
 };
 use anyhow::{Context, Result, bail, ensure};
 use c2kit_common::{
@@ -31,6 +31,8 @@ use tokio::{fs, io::AsyncWriteExt, net::TcpListener, time::timeout};
 
 const HTTP_LIMIT: usize = 8192;
 const HTTP_TIMEOUT: Duration = Duration::from_secs(10);
+const TERMS_ORIGIN: &str = "https://c2kit.ca";
+const TERMS_DOCUMENT: &str = include_str!("../terms/v1.txt");
 
 type Reply = Response<Full<Bytes>>;
 
@@ -213,6 +215,11 @@ impl Dashboard {
                 }
                 "/app.css" => return self.asset("app.css", "text/css; charset=utf-8").await,
                 "/app.js" => return self.asset("app.js", "text/javascript; charset=utf-8").await,
+                "/api/terms" => {
+                    let terms = (self.origin == TERMS_ORIGIN)
+                        .then(|| json!({ "version": TERMS_VERSION, "text": TERMS_DOCUMENT }));
+                    return Ok(json_reply(StatusCode::OK, json!(terms)));
+                }
                 "/img/c2kit.png" => return self.asset("img/c2kit.png", "image/png").await,
                 "/img/favicon.png" => return self.asset("img/favicon.png", "image/png").await,
                 "/api/device" => {
@@ -384,6 +391,23 @@ impl Dashboard {
         let path = path.to_owned();
         let mail = self.mail.clone();
         let enabled = mail.is_some();
+        let terms_version = if path == "/api/register" && self.origin == TERMS_ORIGIN {
+            if data["accepted"].as_bool() != Some(true) || data["lawful_use"].as_bool() != Some(true) {
+                return Err(AppError::Rejected(
+                    StatusCode::BAD_REQUEST,
+                    "Confirm both statements to create an account.",
+                ));
+            }
+            if field(&data, "terms_version") != TERMS_VERSION {
+                return Err(AppError::Rejected(
+                    StatusCode::CONFLICT,
+                    "The terms changed. Reload the page and review the current version.",
+                ));
+            }
+            Some(TERMS_VERSION)
+        } else {
+            None
+        };
         let (reply, link, background) = with_store(self.store.clone(), move |store| {
             if path != "/api/login" && !enabled {
                 return Err(disabled());
@@ -403,7 +427,7 @@ impl Dashboard {
                 },
                 "/api/register" => (
                     no_content(),
-                    store.register(email, confirmed_password(&data)?)?,
+                    store.register(email, confirmed_password(&data)?, terms_version)?,
                 ),
                 "/api/request-reset" => (no_content(), store.request_reset(email)?),
                 _ => unreachable!(),

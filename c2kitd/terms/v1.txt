@@ -1,0 +1,37 @@
+Terms of Service · Version 1
+
+1. Who these terms cover
+
+These terms govern your use of the c2kit service at c2kit.ca, operated by Ryan Walker under the Rootkit Labs name. By accepting, you agree to these terms. If you accept for an organization, you confirm that you have authority to bind it, and these terms apply to the organization and its use of the service. You must be able to enter into a binding agreement under applicable law.
+
+2. Accounts and linked devices
+
+Keep your sign-in credentials and device keys secure. Give access only to people authorized to manage your devices. Contact us promptly if you suspect unauthorized access. Link or manage only devices you own or have permission to administer. You are responsible for choosing which devices, users, and settings to connect and for the actions you authorize.
+
+3. Lawful use
+
+Use c2kit only for lawful purposes. When you monitor people or places, obtain any required permissions and give any notices required by applicable privacy, surveillance, or workplace laws. Do not access systems or data without permission, interfere with the service, distribute harmful software, or use c2kit to harass or unlawfully track anyone. Comply with applicable export controls and sanctions.
+
+4. Local features, Cloud features, and updates
+
+Cloud features depend on your account, an internet connection, and service availability. Local features depend on the device and firmware you use. When you initiate a firmware update, choose an image for the intended device. Updates can restart a device and interrupt its operation. Keep any copies and recovery materials you need. Use other safeguards for safety-critical or time-critical operations and verify any detection or diagnostic result that affects an important decision.
+
+These terms cover the c2kit service. Hardware sales, warranties, returns, and support may have separate terms. Rights granted by applicable open-source licenses continue to apply to the components they cover.
+
+5. Information and content
+
+You retain the rights you have in the content you send to c2kit. You authorize us to process it as necessary to provide, secure, and support the service, including sending firmware to the devices you select. The service processes account information, connection and device information, and the information you send through features such as diagnostics and model reporting. Sending camera or other third-party data requires the rights and permissions that apply to that data. Where law requires a separate privacy notice, consent, or data processing agreement, it is handled separately from acceptance of these terms.
+
+6. Changes and access
+
+We may change or discontinue Cloud features. We will give any notice required by law and ask you to accept material changes to these terms before you continue under them. You can stop using the service at any time. We may restrict or suspend access for a material breach, to protect the service or its users from harm, or when legally required. Where practicable and permitted, we will explain the reason and how you can contact us. Signing out of the website ends that browser session. Unlink a device if you want to revoke its Cloud access.
+
+7. Consumer rights and liability
+
+You keep all rights, guarantees, and remedies that applicable law makes mandatory, including any that apply where you live. These terms do not limit liability for fraud, wilful misconduct, death or personal injury caused by negligence, or anything else that the law does not allow us to limit.
+
+Subject to your statutory rights and any separate written commitment, the service is provided as available. For business use, to the extent permitted by law, neither party is liable under these terms for indirect or consequential loss, and our total liability arising from the service is limited to the greater of USD 100 or the fees you paid us for the service in the 12 months before the event giving rise to the claim. The exceptions above apply to these limits.
+
+8. Questions and disputes
+
+Contact Ryan Walker at info@rootkitlabs.com with questions, complaints, or requests concerning these terms. You may use the courts, regulators, and dispute procedures available to you under applicable law. If a provision is unenforceable, the remaining provisions continue to apply where the law permits.
