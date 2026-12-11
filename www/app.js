@@ -131,9 +131,6 @@ function renderSelection() {
     "hardware-id": specs.hardwareId,
     "os-version": specs.osVersion,
     "c2kit-version": specs.c2kitVersion,
-    kernel: specs.kernel,
-    architecture: specs.architecture,
-    cpus: Number.isSafeInteger(specs.cpus) && specs.cpus > 0 ? String(specs.cpus) : "",
     "memory-usage": usageText(specs.memoryUsedBytes, specs.memoryFreeBytes),
     "disk-usage": usageText(specs.diskUsedBytes, specs.diskFreeBytes),
   };
