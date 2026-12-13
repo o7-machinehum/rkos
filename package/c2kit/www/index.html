@@ -1,0 +1,210 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>c2kit</title>
+  <link rel="icon" type="image/png" href="/img/favicon.png">
+  <link rel="stylesheet" href="/app.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <main class="wrap">
+    <a class="logo" href="/" aria-label="c2kit home">
+      <img src="/img/c2kit.png" alt="c2kit" width="742" height="413">
+    </a>
+    <p id="loading" role="status">Loading…</p>
+
+    <section id="login" class="auth" hidden>
+      <h1>Sign in</h1>
+      <form id="login-form" method="post">
+        <label>Email <input name="email" type="email" autocomplete="username" maxlength="254" required></label>
+        <label>Password <input name="password" type="password" autocomplete="current-password" required></label>
+        <button>Sign in</button>
+      </form>
+      <p class="login-links">
+        <button id="show-recover" class="link" type="button">Forgot password?</button>
+        <span aria-hidden="true">-</span>
+        <button id="show-register" class="link" type="button">Create an account</button>
+        <span aria-hidden="true">-</span>
+        <button id="show-about" class="link" type="button">About c2kit</button>
+      </p>
+    </section>
+
+    <section id="about" class="auth" hidden>
+      <h1>About c2kit</h1>
+      <p>c2kit is an open-source tool for monitoring devices from Rootkit Labs (or anything running c2kitc). It works over the internet, or locally with a USB connection.</p>
+      <p>
+        <a href="https://github.com/o7-machinehum/c2kit" aria-label="View c2kit on GitHub">
+          <svg aria-hidden="true" width="32" height="32" viewBox="0 0 16 16" fill="currentColor">
+            <path d="M6.766 11.328c-2.063-.25-3.516-1.734-3.516-3.656 0-.781.281-1.625.75-2.188-.203-.515-.172-1.609.063-2.062.625-.078 1.468.25 1.968.703.594-.187 1.219-.281 1.985-.281.765 0 1.39.094 1.953.265.484-.437 1.344-.765 1.969-.687.218.422.25 1.515.046 2.047.5.593.766 1.39.766 2.203 0 1.922-1.453 3.375-3.547 3.64.531.344.89 1.094.89 1.954v1.625c0 .468.391.734.86.547C13.781 14.359 16 11.53 16 8.03 16 3.61 12.406 0 7.984 0 3.563 0 0 3.61 0 8.031a7.88 7.88 0 0 0 5.172 7.422c.422.156.828-.125.828-.547v-1.25c-.219.094-.5.156-.75.156-1.031 0-1.64-.562-2.078-1.609-.172-.422-.36-.672-.719-.719-.187-.015-.25-.093-.25-.187 0-.188.313-.328.625-.328.453 0 .844.281 1.25.86.313.452.64.655 1.031.655s.641-.14 1-.5c.266-.265.47-.5.657-.656"/>
+          </svg>
+        </a>
+      </p>
+    </section>
+
+    <section id="register" class="auth" hidden>
+      <h1>Create an account</h1>
+      <form id="register-form" method="post">
+        <label>Email <input name="email" type="email" autocomplete="username" maxlength="254" required></label>
+        <label>Password <input name="password" type="password" autocomplete="new-password" minlength="8" maxlength="128" required></label>
+        <label>Confirm password <input name="password_confirmation" type="password" autocomplete="new-password" minlength="8" maxlength="128" required></label>
+        <fieldset id="registration-terms" hidden disabled>
+          <legend>Terms of Service</legend>
+          <div id="terms-document" tabindex="0" role="region" aria-label="Terms of Service"></div>
+          <input type="hidden" name="terms_version">
+          <label><input type="checkbox" name="accepted" value="yes" required> I accept the Terms of Service.</label>
+          <label><input type="checkbox" name="lawful_use" value="yes" required> I agree to use c2kit only for lawful purposes.</label>
+        </fieldset>
+        <button disabled>Create an account</button>
+      </form>
+    </section>
+
+    <section id="recover" class="auth" hidden>
+      <h1>Reset your password</h1>
+      <form id="recover-form" method="post">
+        <label>Email <input name="email" type="email" autocomplete="email" maxlength="254" required></label>
+        <button>Send reset link</button>
+      </form>
+    </section>
+
+    <section id="verify-email" class="auth" hidden>
+      <h1>Verify your email</h1>
+      <button id="confirm-email" type="button">Verify email</button>
+    </section>
+
+    <section id="reset-password" class="auth" hidden>
+      <h1>Choose a new password</h1>
+      <form id="reset-form" method="post">
+        <label>New password <input name="password" type="password" autocomplete="new-password" minlength="8" maxlength="128" required></label>
+        <label>Confirm password <input name="password_confirmation" type="password" autocomplete="new-password" minlength="8" maxlength="128" required></label>
+        <button>Reset password</button>
+      </form>
+    </section>
+
+    <section id="dashboard" hidden>
+      <aside class="device-sidebar" aria-labelledby="devices-heading">
+        <div class="sidebar-heading">
+          <h1 id="devices-heading">Devices</h1>
+          <button id="add-device" class="link" type="button">Add device</button>
+        </div>
+        <div id="device-list"></div>
+        <template id="device-row">
+          <div class="device-row">
+            <button type="button" class="select-device"></button>
+            <button type="button" class="delete-device">
+              <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7"/>
+              </svg>
+            </button>
+          </div>
+        </template>
+        <div id="account">
+          <span id="account-email"></span>
+          <button id="sign-out" class="link" type="button">Sign out</button>
+        </div>
+      </aside>
+
+      <div id="device-pane">
+        <p id="device-empty"></p>
+        <section id="device-info" hidden>
+          <div class="device-title">
+            <h2 id="device-host"></h2>
+            <button id="rename-device" type="button" class="link">Rename</button>
+          </div>
+          <div id="device-tabs" role="tablist" aria-label="Device access">
+            <button id="local-tab" type="button" role="tab" aria-controls="local-panel" aria-selected="false" tabindex="-1"
+                    title="These options require a USB connection to the device.">Local</button>
+            <button id="cloud-tab" type="button" role="tab" aria-controls="cloud-panel" aria-selected="true"
+                    title="Provision over USB, then manage the device over the internet.">Cloud</button>
+          </div>
+
+          <div id="cloud-panel" class="settings-panel" role="tabpanel" aria-labelledby="cloud-tab" tabindex="0">
+            <section class="settings-section" aria-labelledby="provision-heading">
+              <div class="settings-row">
+                <h3 id="provision-heading">Provisioning</h3>
+                <button id="provision-selected-device" class="settings-action" type="button">Set up</button>
+              </div>
+              <p id="provision-note" hidden>Connect the device to this computer with a USB cable, then click Set up to enable Cloud features.</p>
+            </section>
+            <div class="settings-overview">
+              <section class="settings-section" aria-labelledby="connection-heading">
+                <h3 id="connection-heading">Connection</h3>
+                <dl>
+                  <dt>Status</dt><dd id="device-status"></dd>
+                  <dt>Last check-in</dt><dd id="device-last-seen"></dd>
+                  <dt>Local IP address</dt><dd id="device-local-address"></dd>
+                  <dt>Global IP address</dt><dd id="device-global-address"></dd>
+                </dl>
+              </section>
+              <section class="settings-section" aria-labelledby="system-heading">
+                <h3 id="system-heading">System</h3>
+                <dl>
+                  <dt>Operating system</dt><dd id="device-system"></dd>
+                  <dt>Hardware model</dt><dd id="device-hardware-model"></dd>
+                  <dt>Hardware ID</dt><dd id="device-hardware-id"></dd>
+                  <dt>OS version</dt><dd id="device-os-version"></dd>
+                  <dt>c2kit version</dt><dd id="device-c2kit-version"></dd>
+                  <dt>RAM used/free</dt><dd id="device-memory-usage"></dd>
+                  <dt>Disk used/free</dt><dd id="device-disk-usage"></dd>
+                </dl>
+              </section>
+            </div>
+            <section class="settings-section" aria-labelledby="cloud-firmware-heading" data-requires-online hidden>
+              <h3 id="cloud-firmware-heading">Firmware update</h3>
+              <p id="firmware-help" hidden></p>
+              <form id="firmware-form" class="settings-form settings-inline">
+                <label>Firmware ZIP <input name="image" type="file" accept=".zip" required></label>
+                <button id="queue-firmware" class="settings-action" type="submit">Upload update</button>
+              </form>
+              <p id="firmware-state" role="status"></p>
+            </section>
+            <section class="settings-section" aria-labelledby="diagnostics-heading" data-requires-online hidden>
+              <h3 id="diagnostics-heading">Remote Shell</h3>
+              <p id="diagnostic-status" role="status"></p>
+              <div id="diagnostic-terminal" class="terminal" hidden>
+                <div id="terminal-title" class="terminal-title"></div>
+                <div id="terminal-screen" class="terminal-screen">
+                  <pre id="diagnostic-output" aria-label="Shell transcript" role="log"></pre>
+                  <form id="diagnostic-form" class="terminal-input" autocomplete="off">
+                    <span class="terminal-prompt" aria-hidden="true"></span>
+                    <input name="command" aria-label="Shell command" maxlength="1024"
+                           spellcheck="false" autocapitalize="off" required>
+                  </form>
+                </div>
+              </div>
+            </section>
+          </div>
+
+          <div id="local-panel" class="settings-panel" role="tabpanel" aria-labelledby="local-tab" hidden>
+            <section class="settings-section settings-row" aria-labelledby="camera-heading">
+              <h3 id="camera-heading">Camera</h3>
+              <a class="settings-action" href="http://192.168.77.1/" target="_blank" rel="noopener">Open camera view</a>
+            </section>
+            <section class="settings-section settings-row" aria-labelledby="root-password-heading">
+              <h3 id="root-password-heading">Root password</h3>
+              <a class="settings-action" href="http://192.168.77.1:8080/password" target="_blank" rel="noopener">Change root password</a>
+            </section>
+            <section class="settings-section" aria-labelledby="usb-firmware-heading">
+              <h3 id="usb-firmware-heading">Firmware update</h3>
+              <form id="usb-update-form" class="settings-form settings-inline">
+                <label>Firmware ZIP <input name="image" type="file" accept=".zip" required></label>
+                <button class="settings-action" type="submit">Update over USB</button>
+              </form>
+            </section>
+          </div>
+        </section>
+      </div>
+    </section>
+
+    <section id="provision" hidden>
+      <h1>Provision a device</h1>
+      <p>Connect the device over USB, then review its connection settings in the setup tab.</p>
+      <p><button id="link-usb-device" type="button">Link device over USB</button></p>
+      <p><a href="/">Back to devices</a></p>
+    </section>
+
+    <p id="message" role="status" hidden></p>
+  </main>
+</body>
+</html>

@@ -1,0 +1,12 @@
+# Device listener IPv4 address or hostname and TLS port.
+server = "127.0.0.1"
+port = 8443
+
+# Key issued by the dashboard.
+device_key = ""
+
+# Trust the local test certificate.
+ca_file = "../device-tls.crt"
+
+# Set this when the certificate names a hostname and server is an IP address.
+# server_name = "devices.example.com"

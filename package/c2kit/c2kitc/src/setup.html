@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Device setup</title>
+<link rel="stylesheet" href="/style.css">
+<h1>Device setup</h1>
+<p id="link-info">To link this device, open this page from the provisioning page in your c2kit dashboard.</p>
+<form id="setup" hidden>
+  <fieldset>
+    <legend>Connection settings</legend>
+    <dl>
+      <dt>Dashboard</dt>
+      <dd id="dashboard-origin"></dd>
+      <dt>Server address</dt>
+      <dd id="server-address"></dd>
+      <dt>Server port</dt>
+      <dd id="server-port"></dd>
+      <dt>Device key</dt>
+      <dd><code id="device-key"></code></dd>
+      <dt>TLS trust</dt>
+      <dd><span id="tls-trust"></span><pre id="tls-certificate" hidden></pre></dd>
+    </dl>
+  </fieldset>
+  <label for="current">Current root password</label>
+  <input id="current" type="password" autocomplete="current-password" maxlength="128" aria-describedby="current-password-help">
+  <small id="current-password-help">On a new device, the current root password is empty.</small>
+  <button>Link device</button>
+</form>
+<p id="status" role="status"></p>
+<script src="/dashboard-link.js"></script>
+<script>
+const form = document.querySelector('#setup');
+const status = document.querySelector('#status');
+const button = form.querySelector('button');
+let bundle;
+const linked = connectDashboard('setup', (data, origin) => {
+  if (typeof data?.device_key !== 'string' || typeof data.server !== 'string' ||
+      !Number.isInteger(data.port)) return;
+  bundle = data;
+  document.querySelector('#link-info').textContent =
+    'Review the connection settings before linking.';
+  document.querySelector('#dashboard-origin').textContent = origin;
+  document.querySelector('#server-address').textContent = bundle.server;
+  document.querySelector('#server-port').textContent = bundle.port;
+  document.querySelector('#device-key').textContent = bundle.device_key;
+  document.querySelector('#tls-trust').textContent =
+    bundle.ca_pem ? 'Provisioned CA certificate' : 'System CA certificates';
+  const certificate = document.querySelector('#tls-certificate');
+  certificate.textContent = bundle.ca_pem ?? '';
+  certificate.hidden = !bundle.ca_pem;
+  form.hidden = false;
+});
+form.addEventListener('submit', async event => {
+  event.preventDefault();
+  if (!bundle) return;
+  button.disabled = true;
+  status.textContent = '';
+  try {
+    const response = await fetch('/setup', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        bundle,
+        current_password: document.querySelector('#current').value,
+      }),
+    });
+    status.textContent = await response.text();
+    if (response.ok) {
+      form.reset();
+      form.hidden = true;
+      document.querySelector('#device-key').textContent = '';
+      document.querySelector('#link-info').hidden = true;
+      bundle = undefined;
+      linked();
+    }
+  } catch (error) {
+    status.textContent = error.message;
+  } finally {
+    button.disabled = false;
+  }
+});
+</script>
+</html>

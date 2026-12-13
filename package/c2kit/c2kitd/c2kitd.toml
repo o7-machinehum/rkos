@@ -1,0 +1,25 @@
+# A relative database path starts from the server's working directory.
+database = "c2kit.sqlite3"
+
+[web]
+port = 8080
+origin = "http://127.0.0.1:8080"
+root = "../www"
+
+# Omit this section to run the dashboard alone.
+[device]
+bind = "127.0.0.1"
+port = 8443
+tls_cert = "../device-tls.crt"
+tls_key = "../device-tls.key"
+# Set this to the address in the device TLS certificate when it differs from the dashboard host.
+# public_host = "devices.example.com"
+# Set this for a private CA. Self-signed listener certificates are included automatically.
+# provision_ca = "../ca.crt"
+
+# Configure published Resend templates, each with a LINK variable, and set
+# RESEND_API_KEY in the server environment to enable account email delivery.
+# [email]
+# from = "c2kit <accounts@example.com>"
+# verification_template = "c2kit-verify-email"
+# reset_template = "c2kit-reset-password"

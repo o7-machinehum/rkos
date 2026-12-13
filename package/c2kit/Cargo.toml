@@ -1,0 +1,21 @@
+[workspace]
+members = ["c2kitc", "c2kitd", "common"]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace.dependencies]
+anyhow = "1"
+c2kit-common = { path = "common" }
+libc = "0.2"
+openssl = "0.10"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = "1"
+tokio-openssl = "0.6"
+
+[profile.dev.package.argon2]
+opt-level = 3
