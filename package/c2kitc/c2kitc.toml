@@ -1,0 +1,9 @@
+# Device listener hostname or IPv4 address and TLS port.
+server = ""
+port = 8443
+
+# Enrollment key issued by the dashboard.
+device_key = ""
+
+# Set ca_file to a PEM certificate when the listener uses a private CA.
+# ca_file = "/etc/c2kit-ca.crt"

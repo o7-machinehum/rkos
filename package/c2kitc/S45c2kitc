@@ -1,0 +1,10 @@
+#!/bin/sh
+
+case "${1-}" in
+	start)
+		start-stop-daemon -S -b -m -p /run/c2kitc-ota.pid -x /usr/bin/c2kitc -- --ota
+		;;
+	stop)
+		start-stop-daemon -K -p /run/c2kitc-ota.pid -x /usr/bin/c2kitc
+		;;
+esac
