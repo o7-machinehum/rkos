@@ -1,0 +1,11 @@
+#!/bin/sh
+set -eu
+
+[ "${1-}" = start ] || exit 0
+mountpoint -q /config || exit 1
+umask 077
+
+if [ ! -e /config/4reel-web.calibration ] && [ -f /etc/4reel-web.calibration ]; then
+	cp /etc/4reel-web.calibration /config/4reel-web.calibration.new
+	mv /config/4reel-web.calibration.new /config/4reel-web.calibration
+fi

@@ -1,0 +1,122 @@
+// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
+
+#include "rv1103.dtsi"
+
+/ {
+	aliases {
+		mmc0 = &sdmmc;
+		serial2 = &uart2;
+		spi0 = &sfc;
+	};
+
+	chosen {
+		stdout-path = "serial2:115200n8";
+		u-boot,spl-boot-order = &norflash, &sdmmc;
+	};
+
+	memory@0 {
+		device_type = "memory";
+		reg = <0x00000000 0x04000000>;
+	};
+};
+
+&sdmmc {
+	bootph-all;
+	u-boot,spl-fifo-mode;
+	/* SPL treats the boot slot as present without a card-detect GPIO. */
+	/delete-property/ cd-gpios;
+	bus-width = <4>;
+	cap-sd-highspeed;
+	disable-wp;
+	max-frequency = <50000000>;
+	no-1-8-v;
+	no-mmc;
+	no-sdio;
+	status = "okay";
+};
+
+&sfc {
+	bootph-all;
+	u-boot,spl-sfc-no-dma;
+	status = "okay";
+
+	norflash: flash@0 {
+		bootph-all;
+		compatible = "jedec,spi-nor";
+		reg = <0>;
+		spi-max-frequency = <25000000>;
+	};
+};
+
+&uart2 {
+	bootph-all;
+	status = "okay";
+};
+
+&xin24m {
+	bootph-all;
+};
+
+&cru {
+	bootph-all;
+};
+
+&grf {
+	bootph-all;
+};
+
+&grf_cru {
+	bootph-all;
+};
+
+&ioc {
+	bootph-all;
+};
+
+&pmuioc {
+	bootph-all;
+};
+
+&pcfg_pull_up {
+	bootph-all;
+};
+
+&pcfg_pull_none {
+	bootph-all;
+};
+
+&pcfg_pull_up_drv_level_2 {
+	bootph-all;
+};
+
+&pinctrl {
+	bootph-all;
+};
+
+&fspi_pins {
+	bootph-all;
+};
+
+&fspi_cs0 {
+	bootph-all;
+};
+
+&sdmmc0_bus4 {
+	bootph-all;
+};
+
+&sdmmc0_clk {
+	bootph-all;
+};
+
+&sdmmc0_cmd {
+	bootph-all;
+};
+
+&sdmmc0_det {
+	bootph-all;
+};
+
+&uart2m1_xfer {
+	bootph-all;
+};

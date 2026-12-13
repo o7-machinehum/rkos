@@ -1,0 +1,10 @@
+// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
+
+/dts-v1/;
+
+#include "rv1103g-uboot.dtsi"
+
+/ {
+	model = "RK Sentinel RV1103G1";
+	compatible = "rookitlabs,rk-sentinel-rv1103g1", "rockchip,rv1103";
+};

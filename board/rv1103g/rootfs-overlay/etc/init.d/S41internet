@@ -12,12 +12,12 @@ case "${1-}" in
 			echo eth0 > "$activity/device_name"
 			echo 1 > "$activity/rx"
 			echo 1 > "$activity/tx"
-			start-stop-daemon -S -b -m -p /run/4reel-dhcp.pid -x /bin/busybox -- udhcpc -f -i eth0
+			start-stop-daemon -S -b -m -p /run/rkos-dhcp.pid -x /bin/busybox -- udhcpc -f -i eth0
 		fi
-		start-stop-daemon -S -b -m -p /run/4reel-ntp.pid -x /bin/busybox -- ntpd -n -p pool.ntp.org
+		start-stop-daemon -S -b -m -p /run/rkos-ntp.pid -x /bin/busybox -- ntpd -n -p pool.ntp.org
 		;;
 	stop)
-		start-stop-daemon -K -p /run/4reel-ntp.pid -x /bin/busybox
-		[ ! -f /run/4reel-dhcp.pid ] || start-stop-daemon -K -p /run/4reel-dhcp.pid -x /bin/busybox
+		start-stop-daemon -K -p /run/rkos-ntp.pid -x /bin/busybox
+		[ ! -f /run/rkos-dhcp.pid ] || start-stop-daemon -K -p /run/rkos-dhcp.pid -x /bin/busybox
 		;;
 esac

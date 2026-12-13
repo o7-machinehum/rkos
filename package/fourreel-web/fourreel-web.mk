@@ -4,7 +4,7 @@
 #
 ################################################################################
 
-FOURREEL_WEB_SITE = $(BR2_EXTERNAL_FOURREEL_PATH)/package/fourreel-web
+FOURREEL_WEB_SITE = $(BR2_EXTERNAL_RKOS_PATH)/package/fourreel-web
 FOURREEL_WEB_SITE_METHOD = local
 FOURREEL_WEB_LICENSE = MIT
 FOURREEL_WEB_LICENSE_FILES = LICENSE

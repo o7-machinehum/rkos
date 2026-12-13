@@ -24,8 +24,3 @@ if [ -f /config/root-password ]; then
 		{ print }' /etc/shadow > "$shadow"
 	mv "$shadow" /etc/shadow
 fi
-
-if [ ! -e /config/4reel-web.calibration ] && [ -f /etc/4reel-web.calibration ]; then
-	cp /etc/4reel-web.calibration /config/4reel-web.calibration.new
-	mv /config/4reel-web.calibration.new /config/4reel-web.calibration
-fi

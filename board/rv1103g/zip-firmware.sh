@@ -2,9 +2,10 @@
 set -eu
 
 # Read the board identity from the device tree in the image.
-dtb="$TARGET_DIR/boot/rv1103g-4reel.dtb"
+dtb="$TARGET_DIR/boot/$2"
 compatible=$(fdtget -t s "$dtb" / compatible)
 model=$(fdtget -t s "$dtb" / model)
+support/scripts/genimage.sh -c "$(dirname "$0")/genimage.cfg"
 python3 - "$1" "$compatible" "$model" "$TARGET_DIR/etc/os-release" <<'PY'
 import json
 import sys
