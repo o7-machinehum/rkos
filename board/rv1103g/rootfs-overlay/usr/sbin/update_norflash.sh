@@ -36,6 +36,7 @@ if [ "$type" != nor ] || [ "$name" != nor-boot ] || [ "$size" -ne "$capacity" ];
 fi
 
 result="NOR already matched the image."
+blink_on_success=false
 if ! head -c "$size" "$flash" | cmp -s "$image" -; then
 	if [ "$#" -eq 1 ]; then
 		programmed=$(LC_ALL=C tr -d '\377' < "$flash" | wc -c) ||
@@ -44,6 +45,7 @@ if ! head -c "$size" "$flash" | cmp -s "$image" -; then
 			log "NOR contains different data. Skipping the automatic update."
 			exit 0
 		fi
+		blink_on_success=true
 	fi
 	log "Writing $image to $flash."
 	# flashcp verifies the complete image before returning success.
@@ -54,3 +56,13 @@ fi
 
 rm "$image" && sync || fail "$result Could not finish removing $image."
 log "$result Removed $image."
+
+if "$blink_on_success"; then
+	# S41internet assigns the link and activity triggers later in boot.
+	for brightness in 1 0 1 0 1 0; do
+		for led in green:lan yellow:activity; do
+			echo "$brightness" > "/sys/class/leds/$led/brightness"
+		done
+		sleep 0.25
+	done
+fi
