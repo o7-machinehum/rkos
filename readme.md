@@ -9,7 +9,7 @@ make BR2_EXTERNAL=$PWD/../ rv1103g_defconfig
 make
 ```
 
-There are two images written to `os/buildroot/output/images/`
+There are two images written to `buildroot/output/images/`
 1. `norflash.img` contains SPL and u-boot. It is flashed to NOR flash (and packaged inside `sdcard.img`).
 2. `sdcard.img` container `norflash.img` at the begining, the kernel, dtb, and rootfs. It is flashed to the SD card initially and also used for OTA updates.
 
