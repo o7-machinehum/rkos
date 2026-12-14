@@ -5,7 +5,7 @@ mod store;
 mod web;
 
 use anyhow::{Context, Result, ensure};
-use c2kit_common::{default_config_path, load_settings};
+use c2kit_common::load_settings;
 use config::Settings;
 use hyper::StatusCode;
 use std::{
@@ -16,9 +16,10 @@ use std::{
     process::ExitCode,
     sync::Arc,
 };
-use store::Store;
+use store::{Accounts, Store};
 use tokio::{net::TcpListener, sync::Mutex};
 
+#[derive(Debug)]
 enum AppError {
     Rejected(StatusCode, &'static str),
     Internal(anyhow::Error),
@@ -39,7 +40,7 @@ impl From<rusqlite::Error> for AppError {
 type AppResult<T> = std::result::Result<T, AppError>;
 
 async fn run(path: &Path) -> Result<()> {
-    let (config, directory) = load_settings(path, Settings::from_legacy)?;
+    let (config, directory) = load_settings::<Settings>(path)?;
     ensure!(
         !config.database.as_os_str().is_empty(),
         "Set database to a SQLite database path."
@@ -49,7 +50,7 @@ async fn run(path: &Path) -> Result<()> {
         "Set web.root to the dashboard asset directory."
     );
     let address = SocketAddrV4::new(Ipv4Addr::LOCALHOST, config.web.port.get());
-    let origin = web::canonical_origin(&config.web.origin)?;
+    let origin = config::canonical_origin(&config.web.origin)?;
     let root = directory.join(&config.web.root);
     File::open(root.join("index.html"))
         .with_context(|| format!("Frontend not found at {}", root.display()))?;
@@ -57,10 +58,15 @@ async fn run(path: &Path) -> Result<()> {
     let http = TcpListener::bind(address)
         .await
         .with_context(|| format!("Could not listen on {address}"))?;
-    let devices = device::listener(&config.device, &directory).await?;
-    if devices.is_none() {
-        println!("Device listener disabled. Set tls_cert and tls_key to enable it.");
-    }
+    let (devices, provisioning) = match &config.device {
+        Some(settings) => (
+            Some(device::listener(settings, &directory).await?),
+            Some(Arc::new(config::Provisioning::from_settings(
+                settings, &directory, &origin,
+            )?)),
+        ),
+        None => (None, None),
+    };
     println!("Listening on {address} | Dashboard: {origin}");
 
     let dashboard = web::Dashboard {
@@ -68,12 +74,8 @@ async fn run(path: &Path) -> Result<()> {
             .email
             .map(|settings| mail::Mailer::new(settings, origin.clone()).map(Arc::new))
             .transpose()?,
-        provisioning: devices
-            .as_ref()
-            .map(|_| {
-                web::Provisioning::from_settings(&config.device, &directory, &origin).map(Arc::new)
-            })
-            .transpose()?,
+        accounts: Arc::new(Mutex::new(Accounts::new(store.clone())?)),
+        provisioning,
         origin,
         root,
         store: store.clone(),
@@ -90,9 +92,7 @@ async fn run(path: &Path) -> Result<()> {
 
 fn main() -> ExitCode {
     let mut args = env::args_os().skip(1);
-    let path = args
-        .next()
-        .unwrap_or_else(|| default_config_path("/etc/c2kitd.toml", "/etc/c2kitd.conf").into());
+    let path = args.next().unwrap_or_else(|| "/etc/c2kitd.toml".into());
     if args.next().is_some() {
         eprintln!("Usage: c2kitd [CONFIG_FILE | --version]");
         return ExitCode::from(2);

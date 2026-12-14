@@ -6,7 +6,7 @@
 
 C2KITC_SITE = $(BR2_EXTERNAL_RKOS_PATH)/package/c2kit
 C2KITC_SITE_METHOD = local
-C2KITC_OVERRIDE_SRCDIR_RSYNC_EXCLUSIONS = --exclude=/target/ --exclude='*.sqlite3*' --exclude='*.key'
+C2KITC_OVERRIDE_SRCDIR_RSYNC_EXCLUSIONS = --exclude=/target/ --exclude='*.sqlite3*' --exclude='*.updates/' --exclude='*.key'
 C2KITC_DEPENDENCIES = libopenssl
 C2KITC_CARGO_ENV = OPENSSL_DIR=$(STAGING_DIR)/usr \
 	C2KIT_GIT_SOURCE="$(BR2_EXTERNAL_RKOS_PATH)"

@@ -1,19 +1,14 @@
-"use strict";
+import { createTerminal } from "./terminal.js";
+import { DeviceTabClosedError, handoffToDevice } from "./usb.js";
 
 const byId = (id) => document.getElementById(id);
-const pages = ["login", "register", "about", "recover", "verify-email", "reset-password", "dashboard", "provision"];
-const signedInPage = location.pathname === "/provision" ? "provision" : "dashboard";
+const pages = ["login", "register", "about", "recover", "verify-email", "reset-password", "dashboard"];
 let page;
 let refreshId = 0;
 let devices = [];
 let selectedDevice;
 let enrollment;
-const diagnosticForm = byId("diagnostic-form");
-const diagnosticInput = diagnosticForm.elements.command;
-const diagnosticTranscripts = new Map();
-let diagnosticHistoryIndex = null;
-let diagnosticDraft = "";
-class DeviceTabClosedError extends Error {}
+const terminal = createTerminal(request, notify);
 
 function notify(text = "", error = false) {
   const message = byId("message");
@@ -22,28 +17,19 @@ function notify(text = "", error = false) {
   message.hidden = !text;
 }
 
-function notifyActionError(error) {
-  if (error instanceof DeviceTabClosedError) {
-    notify();
-  } else {
-    notify(error.message, true);
-  }
-}
-
 function show(next) {
   refreshId++;
   page = next;
   byId("loading").hidden = true;
   for (const name of pages) byId(name).hidden = name !== next;
-  const signedIn = next === "dashboard" || next === "provision";
+  const signedIn = next === "dashboard";
   const main = document.querySelector("main");
-  main.classList.toggle("signed-in", next === "dashboard");
+  main.classList.toggle("signed-in", signedIn);
   main.querySelector(".logo").hidden = signedIn;
-  (next === "dashboard" ? byId("device-pane") : main).append(byId("message"));
+  (signedIn ? byId("device-pane") : main).append(byId("message"));
   if (!signedIn) {
     devices = [];
-    diagnosticTranscripts.clear();
-    clearDiagnosticInput();
+    terminal.reset();
     selectedDevice = enrollment = undefined;
     byId("device-list").replaceChildren();
   }
@@ -112,6 +98,7 @@ function renderSelection() {
   byId("device-empty").hidden = Boolean(device);
   byId("device-empty").textContent = devices.length ? "Select a device." : "Add a device to get started.";
   byId("device-info").hidden = !device;
+  terminal.show(device);
   if (!device) return;
 
   const hasCheckedIn = Boolean(device.lastSeen);
@@ -138,97 +125,15 @@ function renderSelection() {
     byId("device-" + field).textContent = typeof value === "string" && value ? value : "—";
   }
   byId("device-status").dataset.online = String(device.online);
-  const jobMessage = device.jobDetail || (device.jobState === "queued" ? "Waiting for the device to check in." : "");
-  byId("firmware-state").textContent = device.jobType === "firmware_upload" ? jobMessage : "";
+  const queued = device.firmwareState === "queued";
+  byId("firmware-state").textContent = device.firmwareDetail || (queued ? "Waiting for the device to check in." : "");
   const zipSupported = specs.firmware_upload === true;
   const firmwareForm = byId("firmware-form");
   firmwareForm.hidden = !zipSupported;
   byId("firmware-help").hidden = zipSupported;
   byId("firmware-help").textContent = "Update the device over USB to enable Cloud ZIP uploads.";
-  byId("queue-firmware").disabled = firmwareForm.dataset.uploading === "true" || device.jobState === "queued";
-  renderDiagnostics(device);
+  byId("queue-firmware").disabled = firmwareForm.dataset.uploading === "true" || queued;
 }
-
-function renderDiagnostics(device) {
-  const supported = device.specs.diagnostic_poll === true;
-  byId("diagnostic-terminal").hidden = !supported;
-  diagnosticInput.disabled = !device.online;
-  byId("diagnostic-status").textContent = !supported ? "Update the device firmware to use the remote shell."
-    : !device.online ? "The device is offline." : "";
-  if (!supported) return;
-
-  const transcript = diagnosticTranscript(device.id);
-  const prompt = `root@${device.specs.hostname || "device"}:#`;
-  byId("terminal-title").textContent = `root@${device.specs.hostname || "device"}`;
-  diagnosticForm.querySelector(".terminal-prompt").textContent = prompt;
-  diagnosticForm.hidden = Boolean(transcript.request);
-
-  // Rebuild the transcript only when it changes, so refreshes keep the scroll position.
-  const entries = [...transcript.entries];
-  if (transcript.request) entries.push({ command: transcript.request, output: "" });
-  const signature = JSON.stringify([prompt, entries]);
-  const output = byId("diagnostic-output");
-  if (output.dataset.signature === signature) return;
-  output.dataset.signature = signature;
-  output.replaceChildren(...entries.flatMap(({ command, output: text }) => {
-    const promptSpan = document.createElement("span");
-    promptSpan.className = "terminal-prompt";
-    promptSpan.textContent = prompt;
-    return [promptSpan, ` ${command}\n`, text ? `${text}\n` : ""];
-  }));
-  const screen = byId("terminal-screen");
-  screen.scrollTop = screen.scrollHeight;
-}
-
-// Clicking the screen focuses the prompt unless text is being selected.
-byId("terminal-screen").addEventListener("click", () => {
-  if (!window.getSelection().toString() && !diagnosticForm.hidden) diagnosticInput.focus();
-});
-
-function diagnosticTranscript(id) {
-  if (!diagnosticTranscripts.has(id)) {
-    diagnosticTranscripts.set(id, { entries: [], history: [], request: null });
-  }
-  return diagnosticTranscripts.get(id);
-}
-
-function clearDiagnosticInput() {
-  diagnosticHistoryIndex = null;
-  diagnosticDraft = "";
-  diagnosticInput.value = "";
-}
-
-diagnosticInput.addEventListener("input", () => {
-  diagnosticHistoryIndex = null;
-});
-diagnosticInput.addEventListener("keydown", (event) => {
-  if (event.ctrlKey && event.key === "l") {
-    event.preventDefault();
-    diagnosticTranscript(selectedDevice).entries.length = 0;
-    renderSelection();
-    return;
-  }
-  if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
-  const history = diagnosticTranscripts.get(selectedDevice)?.history;
-  if (!history?.length || (event.key === "ArrowDown" && diagnosticHistoryIndex === null)) return;
-  event.preventDefault();
-  if (diagnosticHistoryIndex === null) {
-    diagnosticDraft = diagnosticInput.value;
-    diagnosticHistoryIndex = history.length;
-  }
-  if (event.key === "ArrowUp") {
-    diagnosticHistoryIndex = Math.max(0, diagnosticHistoryIndex - 1);
-  } else {
-    diagnosticHistoryIndex++;
-  }
-  if (diagnosticHistoryIndex >= history.length) {
-    diagnosticInput.value = diagnosticDraft;
-    diagnosticHistoryIndex = null;
-  } else {
-    diagnosticInput.value = history[diagnosticHistoryIndex];
-  }
-  diagnosticInput.setSelectionRange(diagnosticInput.value.length, diagnosticInput.value.length);
-});
 
 const deviceTabs = [...byId("device-tabs").querySelectorAll('[role="tab"]')];
 
@@ -294,20 +199,18 @@ async function refresh() {
   try {
     const data = await request("/api/device");
     if (id !== refreshId) return;
-    if (page !== signedInPage) {
-      show(signedInPage);
-      if (page === "dashboard") {
-        const params = new URLSearchParams(location.hash.slice(1));
-        selectedDevice = data.devices.find(({ id }) => String(id) === params.get("device"))?.id;
-        selectDeviceTab(byId(selectedDevice !== undefined && params.get("tab") === "local"
-          ? "local-tab" : "cloud-tab"));
-      }
+    if (page !== "dashboard") {
+      show("dashboard");
+      const params = new URLSearchParams(location.hash.slice(1));
+      selectedDevice = data.devices.find(({ id }) => String(id) === params.get("device"))?.id;
+      selectDeviceTab(byId(selectedDevice !== undefined && params.get("tab") === "local"
+        ? "local-tab" : "cloud-tab"));
     }
     renderDevices(data);
   } catch (error) {
     if (id !== refreshId) return;
     if (error.status === 401) {
-      const expired = page === "dashboard" || page === "provision";
+      const expired = page === "dashboard";
       show(expired ? "login" : window.history.state?.authPage ?? "login");
       if (expired) notify("Your session expired. Sign in again.");
     } else {
@@ -317,41 +220,37 @@ async function refresh() {
   }
 }
 
+async function runAction(button, handler) {
+  notify();
+  button.disabled = true;
+  try {
+    await handler();
+  } catch (error) {
+    if (error instanceof DeviceTabClosedError) notify();
+    else notify(error.message, true);
+  } finally {
+    button.disabled = false;
+  }
+}
+
 function onSubmit(formId, handler) {
-  byId(formId).addEventListener("submit", async (event) => {
+  const form = byId(formId);
+  form.addEventListener("submit", (event) => {
     event.preventDefault();
-    notify();
-    const form = event.currentTarget;
-    const submit = form.querySelector("button");
-    submit.disabled = true;
-    try {
+    runAction(form.querySelector("button"), async () => {
       const data = Object.fromEntries(new FormData(form));
       if ("password_confirmation" in data && data.password_confirmation !== data.password) {
         throw new Error("Passwords do not match.");
       }
       await handler(data);
       form.reset();
-    } catch (error) {
-      notifyActionError(error);
-    } finally {
-      submit.disabled = false;
-    }
+    });
   });
 }
 
 function onClick(id, handler) {
-  byId(id).addEventListener("click", async (event) => {
-    notify();
-    const button = event.currentTarget;
-    button.disabled = true;
-    try {
-      await handler();
-    } catch (error) {
-      notifyActionError(error);
-    } finally {
-      button.disabled = false;
-    }
-  });
+  const button = byId(id);
+  button.addEventListener("click", () => runAction(button, handler));
 }
 
 const emailLink = new URLSearchParams(location.hash.slice(1));
@@ -446,114 +345,28 @@ onSubmit("firmware-form", async ({ image }) => {
     delete form.dataset.uploading;
   }
 });
-diagnosticForm.addEventListener("submit", async (event) => {
-  event.preventDefault();
-  const device = devices.find((item) => item.id === selectedDevice);
-  if (!device?.online || device.specs.diagnostic_poll !== true) return;
-  const transcript = diagnosticTranscript(device.id);
-  if (transcript.request) {
-    notify("A command is already running.", true);
-    return;
-  }
-  const command = diagnosticInput.value.trim();
-  if (!command) return;
-  notify();
-  transcript.request = command;
-  if (transcript.history.at(-1) !== command) transcript.history.push(command);
-  if (transcript.history.length > 200) transcript.history.shift();
-  clearDiagnosticInput();
-  renderDiagnostics(device);
-  let output;
-  try {
-    const result = await request("/api/device/diagnostic", { id: device.id, command });
-    output = result.output.trimEnd();
-  } catch (error) {
-    output = error.message;
-  }
-  transcript.entries.push({ command, output });
-  if (transcript.entries.length > 200) transcript.entries.shift();
-  transcript.request = null;
-  if (selectedDevice === device.id) {
-    renderSelection();
-    diagnosticInput.focus();
-  }
-});
 onClick("sign-out", async () => {
   await request("/api/logout", {});
   show("login");
 });
-function handoffToDevice(path, action, load, prompt) {
-  const usbOrigin = "http://192.168.77.1:8080";
-  const url = new URL(path, usbOrigin);
-  url.hash = new URLSearchParams({ dashboard: location.origin });
-  const tab = window.open(url, "_blank");
-  if (!tab) throw new Error("Allow pop-ups for this dashboard and try again.");
-  notify("Connecting to the device over USB…");
-
-  return new Promise((resolve, reject) => {
-    let payload;
-    const connectionTimeout = setTimeout(() => {
-      finish(new Error("The device setup tab did not respond. Check the USB connection and firmware version."));
-    }, 15000);
-    const closeCheck = setInterval(() => {
-      if (tab.closed) finish(new DeviceTabClosedError());
-    }, 500);
-
-    function finish(error) {
-      clearTimeout(connectionTimeout);
-      clearInterval(closeCheck);
-      window.removeEventListener("message", receive);
-      if (error) reject(error);
-      else resolve();
-    }
-
-    async function receive(event) {
-      if (event.origin !== usbOrigin || event.source !== tab) return;
-      if (event.data === `c2kit:${action}:ready`) {
-        clearTimeout(connectionTimeout);
-        try {
-          payload ??= load();
-          const data = await payload;
-          if (tab.closed) return;
-          tab.postMessage({ type: `c2kit:${action}:payload`, data }, usbOrigin);
-          notify(prompt);
-        } catch (error) {
-          finish(error);
-        }
-      } else if (payload && event.data === `c2kit:${action}:complete`) {
-        finish();
-        if (action === "setup") tab.close();
-      }
-    }
-
-    window.addEventListener("message", receive);
-  });
-}
-
-async function provisionOverUsb(payload) {
-  await handoffToDevice("/setup", "setup", async () => {
-    const { id, bundle } = await request("/api/provision", payload);
-    if (page === "dashboard" && selectedDevice === id) {
-      enrollment = { id, key: bundle.device_key };
-    }
-    return bundle;
-  },
-    "Finish linking in the device tab.");
-  if (enrollment && enrollment.id === payload.id) enrollment = undefined;
-  notify("Device linked. It will check in when it has internet access.");
-}
-
-onClick("link-usb-device", () => provisionOverUsb({}));
-onClick("provision-selected-device", () => {
+onClick("provision-selected-device", async () => {
   const id = selectedDevice;
   const device = devices.find((device) => device.id === id);
-  const key = !device.lastSeen && enrollment?.id === id ? enrollment.key : "";
+  const key = !device.lastSeen && enrollment?.id === id ? enrollment.key : undefined;
   if (!key && !window.confirm("Provisioning this device will replace its existing key. Continue?")) return;
-  return provisionOverUsb({ id, device_key: key || undefined });
+
+  await handoffToDevice(notify, "/setup", "setup", async () => {
+    const bundle = await request("/api/provision", { id, device_key: key });
+    // Keep the issued key for a retry if the user closes the USB tab.
+    if (selectedDevice === id) enrollment = { id, key: bundle.device_key };
+    return bundle;
+  }, "Finish linking in the device tab.");
+  if (enrollment?.id === id) enrollment = undefined;
+  notify("Device linked. It will check in when it has internet access.");
 });
 onSubmit("usb-update-form", async ({ image }) => {
   if (!/\.zip$/i.test(image.name)) throw new Error("Choose a firmware ZIP.");
-  await handoffToDevice("/", "update", () => image, "Confirm the update in the device tab.");
+  await handoffToDevice(notify, "/", "update", () => image, "Confirm the update in the device tab.");
   notify("The device accepted the update and is rebooting.");
 });
 byId("device-list").addEventListener("click", async (event) => {
@@ -562,7 +375,6 @@ byId("device-list").addEventListener("click", async (event) => {
   const id = Number(button.closest(".device-row").dataset.id);
   if (button.classList.contains("select-device")) {
     if (selectedDevice !== id) {
-      clearDiagnosticInput();
       selectedDevice = id;
       selectDeviceTab(byId("cloud-tab"));
     }
@@ -591,7 +403,6 @@ onClick("rename-device", async () => {
 onClick("add-device", async () => {
   const data = await request("/api/device/key", {});
   if (page !== "dashboard") return;
-  clearDiagnosticInput();
   selectedDevice = data.id;
   enrollment = { id: data.id, key: data.key };
   selectDeviceTab(byId("local-tab"));

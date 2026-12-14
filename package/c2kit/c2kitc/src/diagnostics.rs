@@ -36,6 +36,7 @@ impl Shell {
             .await
             .context("The command timed out. The shell was restarted.")
             .and_then(|result| result);
+
         // A timed-out or broken shell is in an unknown state, so start fresh next time.
         if result.is_err() {
             self.0 = None;
@@ -54,24 +55,36 @@ fn spawn() -> Result<Session> {
         .context("Could not start the shell.")?;
     let stdin = child.stdin.take().context("Shell stdin unavailable.")?;
     let stdout = BufReader::new(child.stdout.take().context("Shell stdout unavailable.")?);
-    Ok(Session { _child: child, stdin, stdout })
+    Ok(Session {
+        _child: child,
+        stdin,
+        stdout,
+    })
 }
 
 impl Session {
     async fn run(&mut self, command: &str) -> Result<Output> {
         // Run in the current shell with stderr merged, then print a status marker on its own line.
-        let script = format!(
-            "{{\n{command}\n}} </dev/null 2>&1; printf '\\n{MARKER} %d\\n' \"$?\"\n"
-        );
-        self.stdin.write_all(script.as_bytes()).await.context("The shell exited.")?;
+        let script =
+            format!("{{\n{command}\n}} </dev/null 2>&1; printf '\\n{MARKER} %d\\n' \"$?\"\n");
+        self.stdin
+            .write_all(script.as_bytes())
+            .await
+            .context("The shell exited.")?;
 
         let mut output = Vec::new();
         let mut truncated = false;
         let mut line = Vec::new();
         loop {
             line.clear();
-            let read = (&mut self.stdout).take(4096).read_until(b'\n', &mut line).await?;
-            ensure!(read > 0, "The shell exited. It will restart on the next command.");
+            let read = (&mut self.stdout)
+                .take(4096)
+                .read_until(b'\n', &mut line)
+                .await?;
+            ensure!(
+                read > 0,
+                "The shell exited. It will restart on the next command."
+            );
             if let Some(status) = line.strip_prefix(MARKER.as_bytes()) {
                 // Drop the newline printed before the marker.
                 if !truncated {

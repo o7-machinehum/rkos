@@ -146,7 +146,10 @@ pub fn install(setup: Setup) -> Result<()> {
     let (_, previous, _) = root_entry(&contents)?;
     verify_password(&setup.current_password, previous)?;
     let config_toml = setup.bundle.to_toml()?;
-    replace_file(&Path::new(CONFIG).join("c2kitc.toml"), config_toml.as_bytes())?;
+    replace_file(
+        &Path::new(CONFIG).join("c2kitc.toml"),
+        config_toml.as_bytes(),
+    )?;
     CONFIG_CHANGED.notify_one();
     Ok(())
 }

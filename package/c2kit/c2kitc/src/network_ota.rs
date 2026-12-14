@@ -42,7 +42,10 @@ pub async fn install(
     reader: impl AsyncRead + Unpin,
     sha256: &str,
 ) -> Result<()> {
-    ensure!(id > 0 && valid_token(sha256.as_bytes()), "Invalid firmware job.");
+    ensure!(
+        id > 0 && valid_token(sha256.as_bytes()),
+        "Invalid firmware job."
+    );
     provision::persistent_directory()?;
     let mut digest = [0; 32];
     for (index, byte) in digest.iter_mut().enumerate() {
@@ -58,8 +61,7 @@ pub async fn install(
             })?,
         )
     })
-    .await
-    .map_err(|(_, error)| error)?;
+    .await?;
     Command::new("/sbin/reboot")
         .spawn()
         .context("Reboot into the verified image.")?;

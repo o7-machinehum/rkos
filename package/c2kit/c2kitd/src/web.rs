@@ -1,14 +1,13 @@
+mod upload;
+
 use crate::{
     AppError, AppResult,
-    config::DeviceSettings,
+    config::Provisioning,
     mail::Mailer,
-    store::{Login, SESSION_AGE, SharedStore, Store, TERMS_VERSION, hex, with_store},
+    store::{Accounts, Login, SESSION_AGE, SharedStore, Store, TERMS_VERSION, with_store},
 };
-use anyhow::{Context, Result, bail, ensure};
-use c2kit_common::{
-    DeviceProvision, parse_port,
-    FIRMWARE_TRANSFER_TIMEOUT, MAX_FIRMWARE_ZIP_BYTES, valid_device_host,
-};
+use anyhow::{Context, Result};
+use c2kit_common::DeviceProvision;
 use http_body_util::{BodyExt, Full, LengthLimitError, Limited};
 use hyper::{
     HeaderMap, Method, Request, Response, StatusCode,
@@ -18,16 +17,9 @@ use hyper::{
     service::service_fn,
 };
 use hyper_util::rt::{TokioIo, TokioTimer};
-use openssl::{sha::Sha256, x509::X509};
 use serde_json::{Value, json};
-use std::{
-    convert::Infallible,
-    num::NonZeroU16,
-    path::{Path, PathBuf},
-    sync::Arc,
-    time::Duration,
-};
-use tokio::{fs, io::AsyncWriteExt, net::TcpListener, time::timeout};
+use std::{convert::Infallible, path::PathBuf, sync::Arc, time::Duration};
+use tokio::{fs, net::TcpListener, sync::Mutex, time::timeout};
 
 const HTTP_LIMIT: usize = 8192;
 const HTTP_TIMEOUT: Duration = Duration::from_secs(10);
@@ -36,97 +28,13 @@ const TERMS_DOCUMENT: &str = include_str!("../terms/v1.txt");
 
 type Reply = Response<Full<Bytes>>;
 
-pub fn canonical_origin(origin: &str) -> Result<String> {
-    let Some((scheme @ ("http" | "https"), authority)) = origin.split_once("://") else {
-        bail!("Use http://127.0.0.1 locally or an HTTPS origin.");
-    };
-    let (host, port) = authority.split_once(':').unwrap_or((authority, ""));
-    if !host
-        .as_bytes()
-        .first()
-        .is_some_and(u8::is_ascii_alphanumeric)
-        || host.len() > 253
-        || !host
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-'))
-        || (scheme == "http" && host != "127.0.0.1")
-        || (host != authority
-            && (port.is_empty()
-                || port.len() > 5
-                || !port.bytes().all(|byte| byte.is_ascii_digit())))
-    {
-        bail!("Use http://127.0.0.1 locally or an HTTPS origin.");
-    }
-    let host = host.to_ascii_lowercase();
-    let default_port = if scheme == "https" { 443 } else { 80 };
-    let port = if port.is_empty() {
-        default_port
-    } else {
-        parse_port(port)?.get()
-    };
-    if port == default_port {
-        Ok(format!("{scheme}://{host}"))
-    } else {
-        Ok(format!("{scheme}://{host}:{port}"))
-    }
-}
-
 pub struct Dashboard {
     pub mail: Option<Arc<Mailer>>,
     pub origin: String,
     pub root: PathBuf,
     pub store: SharedStore,
+    pub accounts: Arc<Mutex<Accounts>>,
     pub provisioning: Option<Arc<Provisioning>>,
-}
-
-pub struct Provisioning {
-    server: String,
-    port: NonZeroU16,
-    ca_pem: Option<String>,
-}
-
-impl Provisioning {
-    pub fn from_settings(config: &DeviceSettings, directory: &Path, origin: &str) -> Result<Self> {
-        let dashboard_host = origin
-            .split_once("://")
-            .unwrap()
-            .1
-            .split(':')
-            .next()
-            .unwrap();
-        let server = config.public_host.as_deref().unwrap_or(dashboard_host);
-        ensure!(
-            valid_device_host(server),
-            "Set device.public_host to the public DNS name or IPv4 address."
-        );
-        let certificate = config
-            .tls_cert
-            .as_ref()
-            .context("Missing device TLS certificate.")?;
-        let ca_pem = if let Some(path) = &config.provision_ca {
-            Some(std::fs::read_to_string(directory.join(path)).context("Read provisioning CA.")?)
-        } else {
-            let pem = std::fs::read(directory.join(certificate))?;
-            let cert = X509::from_pem(&pem)?;
-            let key = cert.public_key()?;
-            if cert.subject_name().to_der()? == cert.issuer_name().to_der()? && cert.verify(&key)? {
-                Some(String::from_utf8(cert.to_pem()?)?)
-            } else {
-                None
-            }
-        };
-        if let Some(pem) = &ca_pem {
-            ensure!(
-                pem.len() <= 24 * 1024 && !X509::stack_from_pem(pem.as_bytes())?.is_empty(),
-                "Provisioning CA must be a PEM certificate or chain of at most 24 KiB."
-            );
-        }
-        Ok(Self {
-            server: server.to_owned(),
-            port: config.port.context("Missing device TLS port.")?,
-            ca_pem,
-        })
-    }
 }
 
 pub async fn serve(listener: TcpListener, app: Dashboard) -> Result<()> {
@@ -169,70 +77,20 @@ impl Dashboard {
         }
     }
 
-    async fn upload_firmware(
-        &self, id: i64, token: String, headers: &HeaderMap, body: Incoming,
-    ) -> AppResult<Reply> {
-        let directory = with_store(self.store.clone(), {
-            let token = token.clone();
-            move |store| {
-                let username = store.account(&token, "Sign in to manage firmware.")?;
-                store.firmware_upload_dir(&username, id)
-            }
-        }).await?;
-        if headers.get(header::CONTENT_TYPE).is_none_or(|value| value != "application/zip") {
-            return Err(AppError::Rejected(StatusCode::UNSUPPORTED_MEDIA_TYPE, "Upload a firmware ZIP."));
-        }
-        let bytes = headers.get(header::CONTENT_LENGTH)
-            .and_then(|value| value.to_str().ok()?.parse::<u64>().ok())
-            .ok_or(AppError::Rejected(StatusCode::LENGTH_REQUIRED, "Missing ZIP size."))?;
-        if bytes > MAX_FIRMWARE_ZIP_BYTES {
-            return Err(AppError::Rejected(StatusCode::PAYLOAD_TOO_LARGE, "Firmware ZIP is too large."));
-        }
-        let (archive, sha256) = timeout(FIRMWARE_TRANSFER_TIMEOUT, receive_firmware(directory, body, bytes))
-            .await.map_err(|_| AppError::Rejected(StatusCode::REQUEST_TIMEOUT, "Firmware upload timed out."))??;
-        with_store(self.store.clone(), move |store| {
-            let username = store.account(&token, "Sign in to manage firmware.")?;
-            store.queue_firmware_upload(&username, id, archive, bytes, sha256)?;
-            Ok(no_content())
-        }).await
-    }
-
     async fn handle(&self, request: Request<Incoming>) -> AppResult<Reply> {
         let (parts, body) = request.into_parts();
-        if !matches!(parts.method, Method::GET | Method::POST) {
-            return Err(AppError::Rejected(
-                StatusCode::NOT_IMPLEMENTED,
-                "Method not allowed.",
-            ));
-        }
-
-        let path = parts.uri.to_string();
+        let path = parts.uri.path();
         let token = session_token(&parts.headers).to_owned();
-        if parts.method == Method::GET {
-            match path.as_str() {
-                "/" | "/provision" => {
-                    return self.asset("index.html", "text/html; charset=utf-8").await;
-                }
-                "/app.css" => return self.asset("app.css", "text/css; charset=utf-8").await,
-                "/app.js" => return self.asset("app.js", "text/javascript; charset=utf-8").await,
-                "/api/terms" => {
-                    let terms = (self.origin == TERMS_ORIGIN)
-                        .then(|| json!({ "version": TERMS_VERSION, "text": TERMS_DOCUMENT }));
-                    return Ok(json_reply(StatusCode::OK, json!(terms)));
-                }
-                "/img/c2kit.png" => return self.asset("img/c2kit.png", "image/png").await,
-                "/img/favicon.png" => return self.asset("img/favicon.png", "image/png").await,
-                "/api/device" => {
-                    return with_store(self.store.clone(), move |store| {
-                        let username = store.account(&token, "Sign in to view your devices.")?;
-                        Ok(json_reply(StatusCode::OK, store.devices(&username)?))
-                    })
-                    .await;
-                }
-                _ => return Err(AppError::Rejected(StatusCode::NOT_FOUND, "Page not found.")),
+        match parts.method {
+            Method::GET => return self.get(path, token).await,
+            Method::POST => (),
+            _ => {
+                return Err(AppError::Rejected(
+                    StatusCode::METHOD_NOT_ALLOWED,
+                    "Method not allowed.",
+                ));
             }
         }
-
         if parts
             .headers
             .get(header::ORIGIN)
@@ -245,125 +103,99 @@ impl Dashboard {
             ));
         }
         if let Some(id) = path.strip_prefix("/api/device/firmware/") {
-            let id = id.parse::<i64>().ok().filter(|id| *id > 0)
-                .ok_or(AppError::Rejected(StatusCode::BAD_REQUEST, "Invalid device ID."))?;
+            let id = id
+                .parse::<i64>()
+                .ok()
+                .filter(|id| *id > 0)
+                .ok_or(AppError::Rejected(
+                    StatusCode::BAD_REQUEST,
+                    "Invalid device ID.",
+                ))?;
             return self.upload_firmware(id, token, &parts.headers, body).await;
         }
-        let body = match timeout(HTTP_TIMEOUT, Limited::new(body, HTTP_LIMIT).collect()).await {
-            Ok(Ok(body)) => body.to_bytes(),
-            Ok(Err(error)) if error.is::<LengthLimitError>() => {
-                return Err(AppError::Rejected(
-                    StatusCode::PAYLOAD_TOO_LARGE,
-                    "Request body is too large.",
-                ));
-            }
-            Ok(Err(_)) => {
-                return Err(AppError::Rejected(
-                    StatusCode::BAD_REQUEST,
-                    "Could not read the request body.",
-                ));
-            }
-            Err(_) => {
-                return Err(AppError::Rejected(
-                    StatusCode::REQUEST_TIMEOUT,
-                    "Request body timed out.",
-                ));
-            }
-        };
-        let data = if parts
-            .headers
-            .get(header::CONTENT_TYPE)
-            .is_some_and(|value| value == "application/json")
-        {
-            serde_json::from_slice::<Value>(&body)
-                .ok()
-                .filter(Value::is_object)
-                .unwrap_or_default()
-        } else {
-            Value::Null
-        };
+        let data = read_json(&parts.headers, body).await?;
         let secure = self.origin.starts_with("https://");
-        if matches!(
-            path.as_str(),
-            "/api/register" | "/api/login" | "/api/request-reset"
-        ) {
-            return self.email_or_login(&path, data, token, secure).await;
+        match path {
+            "/api/register"
+            | "/api/login"
+            | "/api/request-reset"
+            | "/api/reset-password"
+            | "/api/verify-email" => self.auth(path, data, token, secure).await,
+            "/api/device/diagnostic" => self.diagnostic(token, data).await,
+            _ => {
+                let path = path.to_owned();
+                let provisioning = self.provisioning.clone();
+                with_store(self.store.clone(), move |store| {
+                    post(store, &path, &data, &token, secure, provisioning.as_deref())
+                })
+                .await
+            }
         }
-        if path == "/api/provision" {
-            let provisioning = self.provisioning.clone();
-            return with_store(self.store.clone(), move |store| {
-                let username = store.account(&token, "Sign in to provision a device.")?;
-                let provisioning = provisioning.ok_or(AppError::Rejected(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "The device TLS listener is disabled.",
-                ))?;
-                if !data.is_object() {
-                    return Err(AppError::Rejected(
-                        StatusCode::BAD_REQUEST,
-                        "Expected device setup data.",
-                    ));
-                }
-                let id = data.get("id").map(device_id).transpose()?;
-                let (id, device_key) = if let Some(key) = data.get("device_key") {
-                    let (Some(id), Some(key)) = (id, key.as_str()) else {
-                        return Err(AppError::Rejected(
-                            StatusCode::BAD_REQUEST,
-                            "Provide a device ID and its key.",
-                        ));
-                    };
-                    store.verify_device_key(&username, id, key)?;
-                    (id, key.to_owned())
-                } else {
-                    store.issue_device_key(&username, id)?
-                };
-                let bundle = DeviceProvision {
-                    server: provisioning.server.clone(),
-                    port: provisioning.port,
-                    device_key,
-                    ca_pem: provisioning.ca_pem.clone(),
-                };
-                Ok(json_reply(
-                    StatusCode::OK,
-                    json!({"id": id, "bundle": bundle}),
-                ))
-            })
-            .await;
-        }
-        if path == "/api/device/diagnostic" {
-            let reply = with_store(self.store.clone(), move |store| {
-                let username = store.account(&token, "Sign in to use the remote shell.")?;
-                let id = device_id(&data["id"])?;
-                let command = field(&data, "command");
-                if !(1..=1024).contains(&command.len()) {
-                    return Err(AppError::Rejected(
-                        StatusCode::BAD_REQUEST,
-                        "Enter a command of up to 1024 bytes.",
-                    ));
-                }
-                store.start_diagnostic(&username, id, command.to_owned())
-            })
-            .await?;
-            let result = timeout(Duration::from_secs(30), reply).await
-                .map_err(|_| AppError::Rejected(StatusCode::GATEWAY_TIMEOUT, "The device did not return output in time."))?
-                .map_err(|_| AppError::Rejected(StatusCode::SERVICE_UNAVAILABLE, "The device connection closed."))?;
-            return Ok(json_reply(StatusCode::OK, json!({
-                "success": result.success,
-                "output": result.detail,
-            })));
-        }
-        with_store(self.store.clone(), move |store| {
-            post(store, &path, &data, &token, secure)
-        })
-        .await
     }
 
-    async fn email_or_login(
-        &self,
-        path: &str,
-        data: Value,
-        token: String,
-        secure: bool,
-    ) -> AppResult<Reply> {
+    async fn get(&self, path: &str, token: String) -> AppResult<Reply> {
+        match path {
+            "/" => self.asset("index.html", "text/html; charset=utf-8").await,
+            "/app.css" => self.asset("app.css", "text/css; charset=utf-8").await,
+            "/app.js" | "/terminal.js" | "/usb.js" => {
+                self.asset(&path[1..], "text/javascript; charset=utf-8")
+                    .await
+            }
+            "/img/c2kit.png" | "/img/favicon.png" => self.asset(&path[1..], "image/png").await,
+            "/api/terms" => {
+                let terms = (self.origin == TERMS_ORIGIN)
+                    .then(|| json!({ "version": TERMS_VERSION, "text": TERMS_DOCUMENT }));
+                Ok(json_reply(StatusCode::OK, json!(terms)))
+            }
+            "/api/device" => {
+                with_store(self.store.clone(), move |store| {
+                    let username = store.account(&token, "Sign in to view your devices.")?;
+                    Ok(json_reply(StatusCode::OK, store.devices(&username)?))
+                })
+                .await
+            }
+            _ => Err(AppError::Rejected(StatusCode::NOT_FOUND, "Page not found.")),
+        }
+    }
+
+    async fn diagnostic(&self, token: String, data: Value) -> AppResult<Reply> {
+        let reply = with_store(self.store.clone(), move |store| {
+            let username = store.account(&token, "Sign in to use the remote shell.")?;
+            let id = device_id(&data["id"])?;
+            let command = field(&data, "command");
+            if !(1..=1024).contains(&command.len()) {
+                return Err(AppError::Rejected(
+                    StatusCode::BAD_REQUEST,
+                    "Enter a command of up to 1024 bytes.",
+                ));
+            }
+            store.start_diagnostic(&username, id, command.to_owned())
+        })
+        .await?;
+        let result = timeout(Duration::from_secs(30), reply)
+            .await
+            .map_err(|_| {
+                AppError::Rejected(
+                    StatusCode::GATEWAY_TIMEOUT,
+                    "The device did not return output in time.",
+                )
+            })?
+            .map_err(|_| {
+                AppError::Rejected(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "The device connection closed.",
+                )
+            })?;
+        Ok(json_reply(
+            StatusCode::OK,
+            json!({
+                "success": result.success,
+                "output": result.detail,
+            }),
+        ))
+    }
+
+    async fn auth(&self, path: &str, data: Value, token: String, secure: bool) -> AppResult<Reply> {
         let disabled = || {
             AppError::Rejected(
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -374,7 +206,9 @@ impl Dashboard {
         let mail = self.mail.clone();
         let enabled = mail.is_some();
         let terms_version = if path == "/api/register" && self.origin == TERMS_ORIGIN {
-            if data["accepted"].as_bool() != Some(true) || data["lawful_use"].as_bool() != Some(true) {
+            if data["accepted"].as_bool() != Some(true)
+                || data["lawful_use"].as_bool() != Some(true)
+            {
                 return Err(AppError::Rejected(
                     StatusCode::BAD_REQUEST,
                     "Confirm both statements to create an account.",
@@ -390,13 +224,13 @@ impl Dashboard {
         } else {
             None
         };
-        let (reply, link, background) = with_store(self.store.clone(), move |store| {
-            if path != "/api/login" && !enabled {
+        let (reply, link, background) = with_store(self.accounts.clone(), move |accounts| {
+            if matches!(path.as_str(), "/api/register" | "/api/request-reset") && !enabled {
                 return Err(disabled());
             }
             let email = field(&data, "email");
             let (reply, link) = match path.as_str() {
-                "/api/login" => match store.login(email, field(&data, "password"), &token)? {
+                "/api/login" => match accounts.login(email, field(&data, "password"), &token)? {
                     Login::Session(session) => (
                         with_cookie(no_content(), &session, SESSION_AGE, secure),
                         None,
@@ -409,9 +243,17 @@ impl Dashboard {
                 },
                 "/api/register" => (
                     no_content(),
-                    store.register(email, confirmed_password(&data)?, terms_version)?,
+                    accounts.register(email, confirmed_password(&data)?, terms_version)?,
                 ),
-                "/api/request-reset" => (no_content(), store.request_reset(email)?),
+                "/api/request-reset" => (no_content(), accounts.request_reset(email)?),
+                "/api/verify-email" => {
+                    accounts.verify_email(field(&data, "token"))?;
+                    (no_content(), None)
+                }
+                "/api/reset-password" => {
+                    accounts.reset_password(field(&data, "token"), confirmed_password(&data)?)?;
+                    (with_cookie(no_content(), "", 0, secure), None)
+                }
                 _ => unreachable!(),
             };
             Ok((reply, link, path == "/api/request-reset"))
@@ -446,6 +288,35 @@ impl Dashboard {
     }
 }
 
+async fn read_json(headers: &HeaderMap, body: Incoming) -> AppResult<Value> {
+    if headers
+        .get(header::CONTENT_TYPE)
+        .is_none_or(|value| value != "application/json")
+    {
+        return Err(AppError::Rejected(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "Expected JSON.",
+        ));
+    }
+    let body = timeout(HTTP_TIMEOUT, Limited::new(body, HTTP_LIMIT).collect())
+        .await
+        .map_err(|_| AppError::Rejected(StatusCode::REQUEST_TIMEOUT, "Request body timed out."))?
+        .map_err(|error| {
+            if error.is::<LengthLimitError>() {
+                AppError::Rejected(StatusCode::PAYLOAD_TOO_LARGE, "Request body is too large.")
+            } else {
+                AppError::Rejected(StatusCode::BAD_REQUEST, "Could not read the request body.")
+            }
+        })?;
+    serde_json::from_slice::<Value>(&body.to_bytes())
+        .ok()
+        .filter(Value::is_object)
+        .ok_or(AppError::Rejected(
+            StatusCode::BAD_REQUEST,
+            "Expected a JSON object.",
+        ))
+}
+
 fn field<'a>(data: &'a Value, name: &str) -> &'a str {
     data.get(name).and_then(Value::as_str).unwrap_or_default()
 }
@@ -461,40 +332,6 @@ fn confirmed_password(data: &Value) -> AppResult<&str> {
     Ok(password)
 }
 
-async fn receive_firmware(
-    directory: PathBuf, mut body: Incoming, bytes: u64,
-) -> AppResult<(tempfile::NamedTempFile, String)> {
-    let invalid = || AppError::Rejected(StatusCode::BAD_REQUEST, "Upload a complete firmware ZIP.");
-    let magic = b"PK\x03\x04";
-    if bytes < magic.len() as u64 {
-        return Err(invalid());
-    }
-    fs::create_dir_all(&directory).await.context("Create firmware upload directory.")?;
-    let archive = tempfile::NamedTempFile::new_in(directory).context("Create firmware upload.")?;
-    let mut file = fs::File::from_std(archive.reopen().context("Open firmware upload.")?);
-    let mut sha = Sha256::new();
-    let mut received = 0;
-    while let Some(frame) = body.frame().await {
-        let Ok(data) = frame.map_err(|_| invalid())?.into_data() else { continue };
-        let offset = received.min(magic.len() as u64) as usize;
-        let count = data.len().min(magic.len() - offset);
-        if data[..count] != magic[offset..offset + count] {
-            return Err(invalid());
-        }
-        received += data.len() as u64;
-        if received > bytes {
-            return Err(invalid());
-        }
-        sha.update(&data);
-        file.write_all(&data).await.context("Write firmware upload.")?;
-    }
-    if received != bytes {
-        return Err(invalid());
-    }
-    file.flush().await.context("Finish firmware upload.")?;
-    Ok((archive, hex(&sha.finish())))
-}
-
 fn device_id(value: &Value) -> AppResult<i64> {
     value.as_i64().ok_or(AppError::Rejected(
         StatusCode::BAD_REQUEST,
@@ -508,15 +345,36 @@ fn post(
     data: &Value,
     token: &str,
     secure: bool,
+    provisioning: Option<&Provisioning>,
 ) -> AppResult<Reply> {
     match path {
-        "/api/verify-email" => {
-            store.verify_email(field(data, "token"))?;
-            Ok(no_content())
-        }
-        "/api/reset-password" => {
-            store.reset_password(field(data, "token"), confirmed_password(data)?)?;
-            Ok(with_cookie(no_content(), "", 0, secure))
+        "/api/provision" => {
+            let username = store.account(token, "Sign in to provision a device.")?;
+            let settings = provisioning.ok_or(AppError::Rejected(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "The device TLS listener is disabled.",
+            ))?;
+            let id = device_id(&data["id"])?;
+            let device_key = match data.get("device_key") {
+                Some(Value::String(key)) => {
+                    store.verify_device_key(&username, id, key)?;
+                    key.clone()
+                }
+                Some(_) => {
+                    return Err(AppError::Rejected(
+                        StatusCode::BAD_REQUEST,
+                        "Invalid device key.",
+                    ));
+                }
+                None => store.issue_device_key(&username, Some(id))?.1,
+            };
+            let bundle = DeviceProvision {
+                server: settings.server.clone(),
+                port: settings.port,
+                device_key,
+                ca_pem: settings.ca_pem.clone(),
+            };
+            Ok(json_reply(StatusCode::OK, json!(bundle)))
         }
         "/api/logout" => {
             store.logout(token)?;
@@ -524,8 +382,8 @@ fn post(
         }
         "/api/device/key" => {
             let username = store.account(token, "Sign in to create a device key.")?;
-            let id = data.get("id").map(device_id).transpose()?;
-            Ok(json_reply(StatusCode::OK, store.device_key(&username, id)?))
+            let (id, key) = store.issue_device_key(&username, None)?;
+            Ok(json_reply(StatusCode::OK, json!({ "id": id, "key": key })))
         }
         "/api/device/rename" | "/api/device/delete" => {
             let username = store.account(token, "Sign in to manage your devices.")?;
