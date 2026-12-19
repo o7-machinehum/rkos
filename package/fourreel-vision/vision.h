@@ -25,14 +25,10 @@ struct Camera {
     int streaming;
     unsigned buffer_count;
     unsigned stride;
-    unsigned height;
-    int scaled;
     int word_raw;
     struct CameraBuffer buffers[MAX_BUFFERS];
-    uint8_t image[PIXELS];
-    int fresh;
+    int pending; /* Dequeued buffer index, or -1. */
     int64_t timestamp_us;
-    double unpack_ms;
     int64_t last_frame_ms;
 };
 
@@ -70,7 +66,7 @@ struct Vision {
     struct Calibration calibration;
     struct StereoState stereo;
     uint64_t frame;
-    int64_t last_pair_ms;
+    int64_t last_focus_ms;
     double pair_delta_ms;
     int capture;
     int focus_mode;

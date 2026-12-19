@@ -3,83 +3,38 @@
 
 #include <string.h>
 
-#if defined(__ARM_NEON) || defined(__ARM_NEON__)
-#include <arm_neon.h>
-#endif
-
-static void unpack_scaled_raw10(uint8_t *destination, const uint8_t *source,
-                                unsigned stride)
+/* Both sensors are monochrome. Average a centered 4x4 patch at each output
+ * pixel, keeping the same field of view and sampling phase on both sides. */
+static unsigned center(unsigned pixel, unsigned input, unsigned output)
 {
-    /* Correct both sensors' horizontal mirroring while converting, before
-     * preview, calibration and stereo matching. Keep vertical orientation. */
+    return (2 * pixel + 1) * input / (2 * output);
+}
+
+static unsigned packed_pixel(const uint8_t *row, unsigned x)
+{
+    const uint8_t *p = row + x / 4 * 5 + x % 4;
+    return ((p[0] | (unsigned)p[1] << 8) >> (2 * (x % 4))) & 1023;
+}
+
+static void downsample_raw10(const struct Camera *camera, const uint8_t *source, uint8_t *image)
+{
+    _Static_assert(RAW_W >= DEPTH_W * 4 && RAW_H >= DEPTH_H * 4, "4x4 sampling");
     for (unsigned y = 0; y < DEPTH_H; ++y) {
-        const uint8_t *row = source + y * stride;
+        unsigned top = center(y, RAW_H, DEPTH_H) - 2;
         for (unsigned x = 0; x < DEPTH_W; ++x) {
-            unsigned sample = row[x * 2] | ((unsigned)row[x * 2 + 1] << 8);
-            /* CIF returns sums of 64 RAW10 samples, not averaged RAW10.
-             * Divide by 64, then discard the sensor's bottom two bits. */
-            destination[y * DEPTH_W + DEPTH_W - 1 - x] = (uint8_t)(sample >> 8);
-        }
-    }
-}
-
-/* Only one CIF scaler is available. Downsample the second sensor in software. */
-static void downsample_raw10(uint8_t *destination, const uint8_t *source,
-                             unsigned stride)
-{
-    _Static_assert(RAW_W == DEPTH_W * 8 && RAW_H == DEPTH_H * 8,
-                   "8x raw downsampling");
-    for (int y = 0; y < DEPTH_H; ++y)
-        for (int x = 0; x < DEPTH_W; x += 2) {
-            unsigned even = 0, odd = 0;
-            /* Match the scaler's Bayer-preserving 2x2 output: each sum
-             * samples one parity of a 16x16 input tile, even for mono. */
-            for (int dy = 0; dy < 8; ++dy) {
-                int row = (y & ~1) * 8 + (y & 1) + dy * 2;
-                const uint8_t *p = source + row * stride + x * 10;
-                for (int group = 0; group < 4; ++group, p += 5) {
-                    even += p[0] | ((p[1] & 3U) << 8);
-                    odd += (p[1] >> 2) | ((p[2] & 15U) << 6);
-                    even += (p[2] >> 4) | ((p[3] & 63U) << 4);
-                    odd += (p[3] >> 6) | ((unsigned)p[4] << 2);
+            unsigned left = center(x, RAW_W, DEPTH_W) - 2;
+            unsigned sum = 0;
+            for (unsigned dy = 0; dy < 4; ++dy) {
+                const uint8_t *row = source + (top + dy) * camera->stride;
+                if (camera->word_raw) {
+                    const uint16_t *p = (const uint16_t *)row + left;
+                    sum += p[0] + p[1] + p[2] + p[3];
+                } else {
+                    for (unsigned dx = 0; dx < 4; ++dx)
+                        sum += packed_pixel(row, left + dx);
                 }
             }
-            destination[y * DEPTH_W + DEPTH_W - 1 - x] = even >> 8;
-            destination[y * DEPTH_W + DEPTH_W - 2 - x] = odd >> 8;
-        }
-}
-
-static void downsample_word_raw10(uint8_t *destination, const uint8_t *source,
-                                  unsigned stride)
-{
-    for (int y = 0; y < DEPTH_H; ++y) {
-        int first_row = (y & ~1) * 8 + (y & 1);
-        for (int x = 0; x < DEPTH_W; x += 2) {
-            unsigned even, odd;
-#if defined(__ARM_NEON) || defined(__ARM_NEON__)
-            uint16x8_t e = vdupq_n_u16(0), o = vdupq_n_u16(0);
-            for (int dy = 0; dy < 8; ++dy) {
-                const uint16_t *row = (const uint16_t *)(source + (first_row + dy * 2) * stride);
-                uint16x8x2_t samples = vld2q_u16(row + x * 8);
-                e = vaddq_u16(e, samples.val[0]);
-                o = vaddq_u16(o, samples.val[1]);
-            }
-            uint64x2_t sums_e = vpaddlq_u32(vpaddlq_u16(e));
-            uint64x2_t sums_o = vpaddlq_u32(vpaddlq_u16(o));
-            even = vgetq_lane_u64(sums_e, 0) + vgetq_lane_u64(sums_e, 1);
-            odd = vgetq_lane_u64(sums_o, 0) + vgetq_lane_u64(sums_o, 1);
-#else
-            even = odd = 0;
-            for (int dy = 0; dy < 8; ++dy) {
-                const uint16_t *row = (const uint16_t *)(source + (first_row + dy * 2) * stride) + x * 8;
-                for (int dx = 0; dx < 16; dx += 2) {
-                    even += row[dx];
-                    odd += row[dx + 1];
-                }
-            }
-#endif
-            destination[y * DEPTH_W + DEPTH_W - 1 - x] = even >> 8;
-            destination[y * DEPTH_W + DEPTH_W - 2 - x] = odd >> 8;
+            image[y * DEPTH_W + DEPTH_W - 1 - x] = sum >> 6;
         }
     }
 }
@@ -106,10 +61,12 @@ static void focus_unpack(struct Vision *state, const uint8_t *source,
     }
     /* Reuse the small AE input arrays; in focus mode meter only the active
      * camera, rather than a stale image from the inactive sensor. */
-    for (unsigned y = 0; y < DEPTH_H; ++y)
+    for (unsigned y = 0; y < DEPTH_H; ++y) {
+        unsigned row = RAW_H - 1 - center(y, RAW_H, DEPTH_H);
         for (unsigned x = 0; x < DEPTH_W; ++x)
             state->latest[0][y * DEPTH_W + x] =
-                state->focus_bmp[BMP_HEADER_BYTES + (RAW_H - 1 - (y * 8 + 4)) * RAW_W + x * 8 + 4];
+                state->focus_bmp[BMP_HEADER_BYTES + row * RAW_W + center(x, RAW_W, DEPTH_W)];
+    }
     memcpy(state->latest[1], state->latest[0], PIXELS);
 }
 
@@ -146,12 +103,7 @@ void unpack_frame(struct Vision *state, int index, const uint8_t *raw)
         focus_unpack(state, raw, camera->stride, camera->word_raw);
         return;
     }
-    if (camera->scaled)
-        unpack_scaled_raw10(camera->image, raw, camera->stride);
-    else if (camera->word_raw)
-        downsample_word_raw10(camera->image, raw, camera->stride);
-    else
-        downsample_raw10(camera->image, raw, camera->stride);
+    downsample_raw10(camera, raw, state->latest[index == LEFT_CAMERA ? 0 : 1]);
 
     if (index == LEFT_CAMERA && state->detection_enabled) {
         uint8_t *input = detection_next_frame(camera->last_frame_ms);

@@ -13,8 +13,7 @@
 #define BLOCK MATCH_BLOCK
 #define COLS (DEPTH_W / BLOCK)
 #define ROWS (DEPTH_H / BLOCK)
-#define COUNT MATCH_COUNT
-#define INVALID_COST 4095
+#define COUNT (COLS * ROWS)
 
 _Static_assert(DEPTH_W % BLOCK == 0 && DEPTH_H % BLOCK == 0, "SAD block alignment");
 _Static_assert(BLOCK == 4 && DEPTH_BLOCK == 2, "2x2 refinement of packed 4x4 matches");
@@ -42,7 +41,7 @@ static double now_ms(void)
 }
 
 static void block_costs(const uint8_t *left, const uint8_t *right,
-                        int first, int last, int min_d, uint16_t *cost)
+                        int first, int last, uint16_t *cost)
 {
 #ifdef __ARM_FEATURE_SIMD32
     /* One packed SAD instruction per row. memcpy permits unaligned right
@@ -64,189 +63,99 @@ static void block_costs(const uint8_t *left, const uint8_t *right,
                 sum += abs(left[y * DEPTH_W + x] - b[x]);
 #endif
         }
-        cost[d - min_d] = sum;
+        cost[d - first] = sum;
     }
-}
-
-/* Check only accepted blocks, using the exact right patch even when its
- * origin falls between grid points. Reversing the views negates disparity. */
-static int reverse_match(const uint8_t *left_row, const uint8_t *right_row,
-                         int x, int disparity, int min_d, int max_d)
-{
-    int rx = x - disparity;
-    int first = rx + BLOCK - DEPTH_W;
-    int last = rx;
-    /* Let distant features near zero shift veto a false close match even
-     * when the calibrated distance range excluded them from the forward pass. */
-    if (max_d < 2) max_d = 2;
-    if (min_d > -2) min_d = -2;
-    if (first < -max_d) first = -max_d;
-    if (last > -min_d) last = -min_d;
-    uint16_t costs[MAX_DISPARITY + 1];
-    block_costs(right_row + rx, left_row + rx, first, last, first, costs);
-
-    int same = INVALID_COST, other = INVALID_COST;
-    for (int d = first; d <= last; ++d) {
-        int cost = costs[d - first];
-        if (abs(d + disparity) <= 1) {
-            if (cost < same) same = cost;
-        } else if (cost < other) {
-            other = cost;
-        }
-    }
-    return same < other;
-}
-
-/* Local contrast normalization can make a dark edge match a bright one.
- * Allow a black-level difference of 10 and 1/8 of the mean brightness. */
-static int similar_brightness(const uint8_t *left, const uint8_t *right)
-{
-    int a = 0, b = 0;
-    for (int y = 0; y < BLOCK; ++y)
-        for (int x = 0; x < BLOCK; ++x) {
-            a += left[y * DEPTH_W + x];
-            b += right[y * DEPTH_W + x];
-        }
-    return abs(a - b) <= 10 * BLOCK * BLOCK + (a + b) / 16;
 }
 
 struct Match {
     int16_t disparity;
-    uint8_t textured;
-    uint8_t confirmed;
     uint8_t color;
-    uint8_t supported;
-    uint8_t recent;
     uint8_t accepted;
     uint16_t mm;
 };
 
-/* A single repeated edge can pass the reverse check. Require local support
- * at the same disparity, but let adjacent blocks share reverse evidence. */
+/* Reject a repeated edge if another left block matches the same right
+ * patch much better. Reuse the four path costs from this scanline. */
+static int better_left_match(const struct Costs *row, int right_x, int score)
+{
+    enum { MARGIN = 4 * BLOCK * BLOCK * 5 };
+    if (score <= MARGIN)
+        return 0;
+    for (int x = 0; x < COLS; ++x) {
+        int d = x * BLOCK - right_x;
+        if (d >= row[x].first && d <= row[x].last &&
+            row[x].path[d - row[x].first] + MARGIN < score)
+            return 1;
+    }
+    return 0;
+}
+
+/* Seven blocks in the 5x5 neighborhood must agree within three pixels. */
 static int supported(const struct Match grid[COUNT], int x, int y)
 {
-    const struct Match *center = &grid[y * COLS + x];
-    int count = 0, confirmed = 0;
-    for (int dy = -2; dy <= 2; ++dy) {
-        if (y + dy < 0 || y + dy >= ROWS)
+    int disparity = grid[y * COLS + x].disparity;
+    int votes = 0;
+    for (int row = y - 2; row <= y + 2; ++row) {
+        if (row < 0 || row >= ROWS)
             continue;
-        for (int dx = -2; dx <= 2; ++dx) {
-            if (x + dx < 0 || x + dx >= COLS)
+        for (int col = x - 2; col <= x + 2; ++col) {
+            if (col < 0 || col >= COLS)
                 continue;
-            const struct Match *m = &grid[(y + dy) * COLS + x + dx];
-            if (!m->textured || !m->color || abs(m->disparity - center->disparity) > 2)
-                continue;
-            /* A smooth block can use its own match but cannot vote for
-             * itself or its neighbors. Two votes must match both ways. */
-            ++count;
-            confirmed += m->confirmed;
-            if (count >= 4 && confirmed >= 2)
+            const struct Match *m = &grid[row * COLS + col];
+            if (m->color && abs(m->disparity - disparity) <= 3 && ++votes == 7)
                 return 1;
         }
     }
     return 0;
 }
 
-/* Require two close neighbors for a weak match. A distinctive match or
- * one confirmed recently still needs a supported neighbor in this pair. */
-static int neighbors_agree(const struct Match grid[COUNT], int x, int y)
+static void aggregate_path(int block, int step, int length)
 {
-    const struct Match *center = &grid[y * COLS + x];
-    int weak = !center->textured && !center->recent;
-    int needed = weak ? 2 : 1;
-    int tolerance = weak ? 1 : 2;
-    for (int dy = -1; dy <= 1; ++dy) {
-        if (y + dy < 0 || y + dy >= ROWS)
-            continue;
-        for (int dx = -1; dx <= 1; ++dx) {
-            if (x + dx < 0 || x + dx >= COLS || (!dx && !dy))
-                continue;
-            const struct Match *m = &grid[(y + dy) * COLS + x + dx];
-            if (!m->textured || !m->supported ||
-                abs(m->disparity - center->disparity) > tolerance)
-                continue;
-            if (--needed == 0)
-                return 1;
-        }
-    }
-    return 0;
-}
-
-static void aggregate_path(int block, int step, int length, const uint8_t tone[COUNT])
-{
-    enum { SMALL_JUMP = 32, EDGE_JUMP = 14 * BLOCK * BLOCK, FLAT_JUMP = 24 * BLOCK * BLOCK };
-    /* Index path history by signed disparity. Neighboring blocks generally
-     * have different ranges because the matching patch must fit both views. */
-    uint16_t rows[2][2 * MAX_DISPARITY + 3];
-    uint16_t *previous = rows[0] + MAX_DISPARITY + 1;
-    uint16_t *current = rows[1] + MAX_DISPARITY + 1;
-    unsigned previous_min = UINT16_MAX;
+    enum { SMALL_JUMP = 32, LARGE_JUMP = 24 * BLOCK * BLOCK };
+    /* Index by signed disparity. An empty block restarts the path with zero
+     * cost. Otherwise shifts outside the preceding block are unavailable. */
+    uint16_t rows[2][2 * MAX_DISPARITY + 3] = {0};
+    unsigned previous_min = 0;
     for (int i = 0; i < length; ++i, block += step) {
         struct Costs *c = &block_grid[block];
-        unsigned current_min = UINT16_MAX;
-        if (previous_min == UINT16_MAX) {
-            for (int d = c->first; d <= c->last; ++d) {
-                unsigned cost = c->raw[d - c->first];
-                c->path[d - c->first] += cost;
-                current[d] = cost;
-                if (cost < current_min)
-                    current_min = cost;
-            }
-        } else {
-            /* Pad only the part of the previous row that this step can
-             * read outside its bounds, including the d +/- 1 transitions. */
-            const struct Costs *prev = &block_grid[block - step];
-            for (int d = c->first - 1; d < prev->first; ++d)
-                previous[d] = UINT16_MAX;
-            for (int d = c->last + 1; d > prev->last; --d)
-                previous[d] = UINT16_MAX;
-
-            unsigned jump = abs(tone[block] - tone[block - step]) >= 12 ? EDGE_JUMP : FLAT_JUMP;
-            for (int d = c->first; d <= c->last; ++d) {
-                unsigned cost = previous_min + jump;
-                if (previous[d] < cost)
-                    cost = previous[d];
-                if (previous[d - 1] + (unsigned)SMALL_JUMP < cost)
-                    cost = previous[d - 1] + SMALL_JUMP;
-                if (previous[d + 1] + (unsigned)SMALL_JUMP < cost)
-                    cost = previous[d + 1] + SMALL_JUMP;
-                cost = cost - previous_min + c->raw[d - c->first];
-                c->path[d - c->first] += cost;
-                current[d] = cost;
-                if (cost < current_min)
-                    current_min = cost;
-            }
+        const uint16_t *previous = rows[i % 2] + MAX_DISPARITY + 1;
+        uint16_t *next = rows[(i + 1) % 2];
+        if (c->last < c->first) {
+            memset(next, 0, sizeof(rows[0]));
+            previous_min = 0;
+            continue;
         }
-        uint16_t *next = previous;
-        previous = current;
-        current = next;
+        memset(next, 0xff, sizeof(rows[0]));
+        uint16_t *current = next + MAX_DISPARITY + 1;
+        unsigned current_min = UINT16_MAX;
+        for (int d = c->first; d <= c->last; ++d) {
+            unsigned cost = previous_min + LARGE_JUMP;
+            if (previous[d] < cost)
+                cost = previous[d];
+            if (previous[d - 1] + (unsigned)SMALL_JUMP < cost)
+                cost = previous[d - 1] + SMALL_JUMP;
+            if (previous[d + 1] + (unsigned)SMALL_JUMP < cost)
+                cost = previous[d + 1] + SMALL_JUMP;
+            cost = cost - previous_min + c->raw[d - c->first];
+            c->path[d - c->first] += cost;
+            current[d] = cost;
+            if (cost < current_min)
+                current_min = cost;
+        }
         previous_min = current_min;
     }
 }
 
-/* Score a 2x2 patch against a disparity supported by the wider search.
- * Include raw brightness to avoid matching similarly shaped, unrelated edges. */
-static int patch_cost(const uint8_t *left, const uint8_t *right,
-                      const uint8_t *image_left, const uint8_t *image_right,
-                      int l, int r)
+static int patch_cost(const uint8_t *left, const uint8_t *right)
 {
-    int sad = 0, difference = 0;
-    for (int y = 0; y < DEPTH_BLOCK; ++y) {
-        for (int x = 0; x < DEPTH_BLOCK; ++x) {
-            sad += abs(left[l + x] - right[r + x]);
-            difference += image_left[l + x] - image_right[r + x];
-        }
-        l += DEPTH_W;
-        r += DEPTH_W;
-    }
-    return sad + abs(difference);
+    return abs(left[0] - right[0]) + abs(left[1] - right[1]) +
+           abs(left[DEPTH_W] - right[DEPTH_W]) + abs(left[DEPTH_W + 1] - right[DEPTH_W + 1]);
 }
 
 /* Compare local candidates at twice the search grid's resolution. A block
  * straddling an edge can put its two halves at different distances. */
 static void refine(const struct Match grid[COUNT], const uint8_t *left, const uint8_t *right,
-                   const uint8_t *image_left, const uint8_t *image_right, int vertical,
-                   uint8_t *visual, uint16_t *depth_mm)
+                   int vertical, uint8_t *visual, uint16_t *depth_mm)
 {
     for (int y = 0; y < DEPTH_H; y += DEPTH_BLOCK) {
         int ry = y + vertical;
@@ -260,14 +169,9 @@ static void refine(const struct Match grid[COUNT], const uint8_t *left, const ui
             const struct Match *center = &grid[row * COLS + col];
             const struct Match *h = nx >= 0 && nx < COLS ? &grid[row * COLS + nx] : NULL;
             const struct Match *v = ny >= 0 && ny < ROWS ? &grid[ny * COLS + col] : NULL;
-            if (!center->accepted && (!h || !h->accepted || !v || !v->accepted ||
-                                      abs(h->disparity - v->disparity) > 2))
-                continue;
             const struct Match *candidates[] = {center, h, v};
             const struct Match *best = NULL;
-            /* Require a closer fit when both neighbors bridge a gap.
-             * Favor the center by seven intensity units per pixel. */
-            int limit = center->accepted ? 200 : 84;
+            int limit = 120;
             int p = y * DEPTH_W + x;
             for (int k = 0; k < 3; ++k) {
                 const struct Match *m = candidates[k];
@@ -276,10 +180,10 @@ static void refine(const struct Match grid[COUNT], const uint8_t *left, const ui
                 int rx = x - m->disparity;
                 if (rx < 0 || rx + DEPTH_BLOCK > DEPTH_W)
                     continue;
-                int score = patch_cost(left, right, image_left, image_right, p, ry * DEPTH_W + rx);
+                int score = patch_cost(left + p, right + ry * DEPTH_W + rx);
                 if (score < limit) {
                     best = m;
-                    limit = score - (k == 0 ? 28 : 0);
+                    limit = score - (k == 0 ? 12 : 0);
                     if (limit <= 0)
                         break;
                 }
@@ -297,36 +201,30 @@ static void refine(const struct Match grid[COUNT], const uint8_t *left, const ui
 }
 
 void stereo_sad_compute(const uint8_t *left, const uint8_t *right,
-                        const uint8_t *image_left, const uint8_t *image_right,
                         int min_d, int max_d, int vertical,
-                        const struct Calibration *cal, struct StereoState *state,
+                        const struct Calibration *cal,
                         uint8_t *visual, uint16_t *depth_mm)
 {
     double start = now_ms();
     struct Match grid[COUNT] = {0};
-    uint8_t tone[COUNT], brightness[COUNT];
     for (int y = 0; y < ROWS; ++y)
         for (int x = 0; x < COLS; ++x) {
             int i = y * COLS + x;
             struct Costs *c = &block_grid[i];
             c->first = 0;
             c->last = -1;
-            int lo = 255, hi = 0, sum = 0, original = 0;
-            const uint8_t *a = left + y * BLOCK * DEPTH_W + x * BLOCK;
-            const uint8_t *image = image_left + y * BLOCK * DEPTH_W + x * BLOCK;
+            /* Flat blocks carry no local position information. Break the
+             * matching path here instead of extending an edge across a gap. */
+            int lo = 255, hi = 0;
+            int origin = y * BLOCK * DEPTH_W + x * BLOCK;
             for (int dy = 0; dy < BLOCK; ++dy)
                 for (int dx = 0; dx < BLOCK; ++dx) {
-                    int value = a[dy * DEPTH_W + dx];
+                    int value = left[origin + dy * DEPTH_W + dx];
                     if (value < lo) lo = value;
                     if (value > hi) hi = value;
-                    sum += value;
-                    original += image[dy * DEPTH_W + dx];
                 }
-            grid[i].textured = hi - lo >= 12;
-            tone[i] = sum / (BLOCK * BLOCK);
-            brightness[i] = original / (BLOCK * BLOCK);
             int right_y = y * BLOCK + vertical;
-            if (right_y < 0 || right_y + BLOCK > DEPTH_H)
+            if (hi - lo < 8 || right_y < 0 || right_y + BLOCK > DEPTH_H)
                 continue;
             int first = x * BLOCK + BLOCK - DEPTH_W;
             int last = x * BLOCK;
@@ -337,21 +235,21 @@ void stereo_sad_compute(const uint8_t *left, const uint8_t *right,
             c->first = first;
             c->last = last;
             memset(c->path, 0, (last - first + 1) * sizeof(c->path[0]));
-            block_costs(a, right + right_y * DEPTH_W + x * BLOCK,
-                        first, last, first, c->raw);
+            block_costs(left + origin, right + right_y * DEPTH_W + x * BLOCK,
+                        first, last, c->raw);
         }
     search_ms = now_ms() - start;
     disparities = max_d - min_d + 1;
 
     for (int y = 0; y < ROWS; ++y) {
-        aggregate_path(y * COLS, 1, COLS, tone);
-        aggregate_path((y + 1) * COLS - 1, -1, COLS, tone);
+        aggregate_path(y * COLS, 1, COLS);
+        aggregate_path((y + 1) * COLS - 1, -1, COLS);
     }
     for (int x = 0; x < COLS; ++x) {
-        aggregate_path(x, COLS, ROWS, tone);
-        aggregate_path((ROWS - 1) * COLS + x, -COLS, ROWS, tone);
+        aggregate_path(x, COLS, ROWS);
+        aggregate_path((ROWS - 1) * COLS + x, -COLS, ROWS);
     }
-    int calibrated = cal && cal->valid;
+    int calibrated = cal->valid;
     double offset = calibrated ? cal->offset_px : 0;
     for (int y = 0; y < ROWS; ++y)
         for (int x = 0; x < COLS; ++x) {
@@ -360,45 +258,21 @@ void stereo_sad_compute(const uint8_t *left, const uint8_t *right,
             int labels = c->last - c->first + 1;
             if (labels < 3)
                 continue;
-            const uint16_t *raw = c->raw;
             const uint16_t *cost = c->path;
             int best = 0;
             for (int d = 1; d < labels; ++d)
                 if (cost[d] < cost[best])
                     best = d;
-            int alternative = UINT16_MAX;
-            for (int d = 0; d < labels; ++d)
-                if (abs(d - best) > 1 && cost[d] < alternative)
-                    alternative = cost[d];
-            if (raw[best] > 384 || alternative == UINT16_MAX)
+            int right_x = x * BLOCK - (c->first + best);
+            if (c->raw[best] > 384 ||
+                better_left_match(&block_grid[y * COLS], right_x, cost[best]))
                 continue;
 
-            /* Only distinctive, textured matches vote. A weaker minimum
-             * needs independent support from the current stereo pair. */
-            int gap = alternative - cost[best];
-            int strong = gap >= 128 && alternative * 100 >= cost[best] * 112;
             struct Match *m = &grid[i];
             m->disparity = c->first + best;
-            m->textured = m->textured && strong;
-            if (state) {
-                const struct PreviousMatch *prev = &state->history[i];
-                m->recent = prev->remaining && abs(prev->disparity - m->disparity) <= 1 &&
-                            abs(prev->brightness - brightness[i]) <= 6;
-            }
-            if (m->recent ? gap < 8 : (gap < 20 || alternative * 100 < cost[best] * 102))
-                continue;
-
-            int lx = x * BLOCK;
-            int rx = lx - (c->first + best);
-            int ly = y * BLOCK;
-            int ry = ly + vertical;
-            if (!similar_brightness(image_left + ly * DEPTH_W + lx,
-                                    image_right + ry * DEPTH_W + rx))
-                continue;
-
             /* Adjacent labels belong to the same minimum and refine it
              * to a fractional pixel when both neighbors are available. */
-            double disparity = c->first + best;
+            double disparity = m->disparity;
             if (best > 0 && best + 1 < labels) {
                 int low = cost[best - 1], high = cost[best + 1];
                 int curvature = low + high - 2 * cost[best];
@@ -415,38 +289,15 @@ void stereo_sad_compute(const uint8_t *left, const uint8_t *right,
                     continue;
                 mm = (uint16_t)(distance + 0.5);
             }
-            if (m->textured)
-                m->confirmed = reverse_match(left + ly * DEPTH_W, right + ry * DEPTH_W,
-                                             lx, m->disparity, min_d, max_d);
             m->color = 1 + (uint8_t)(fmin(fabs(parallax), DISPLAY_PARALLAX) *
                                      254 / DISPLAY_PARALLAX + 0.5);
             m->mm = mm;
         }
 
-    /* Validate before pruning isolated matches so scan order cannot erase edges. */
     for (int y = 0; y < ROWS; ++y)
         for (int x = 0; x < COLS; ++x) {
             struct Match *m = &grid[y * COLS + x];
-            m->supported = m->color && supported(grid, x, y);
+            m->accepted = m->color && supported(grid, x, y);
         }
-
-    for (int y = 0; y < ROWS; ++y)
-        for (int x = 0; x < COLS; ++x) {
-            int i = y * COLS + x;
-            struct Match *m = &grid[i];
-            m->accepted = m->color && (m->supported || m->recent) && neighbors_agree(grid, x, y);
-            if (state) {
-                /* History only relaxes the threshold on a fresh match.
-                 * Never copy an old distance or let weak matches renew it. */
-                struct PreviousMatch *prev = &state->history[i];
-                if (m->accepted && m->supported && m->textured)
-                    *prev = (struct PreviousMatch){m->disparity, brightness[i], 2};
-                else if (m->accepted && m->recent)
-                    --prev->remaining;
-                else
-                    prev->remaining = 0;
-            }
-        }
-
-    refine(grid, left, right, image_left, image_right, vertical, visual, depth_mm);
+    refine(grid, left, right, vertical, visual, depth_mm);
 }

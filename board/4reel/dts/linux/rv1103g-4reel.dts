@@ -8,7 +8,7 @@
 	model = "4reel rv1103g1";
 	compatible = "rookitlabs,4reel-rv1103g1", "rockchip,rv1103";
 
-	/* Each sensor has its own free-running 24 MHz oscillator. */
+	/* Separate 24 MHz oscillators, shared frame sync on B5. */
 	ov9281_xvclk0: ov9281-xvclk0 {
 		compatible = "fixed-clock";
 		#clock-cells = <0>;
@@ -127,6 +127,7 @@
 		clocks = <&ov9281_xvclk0>;
 		clock-names = "xvclk";
 		rotation = <180>;
+		rockchip,camera-module-sync-mode = "internal_master";
 		rockchip,camera-module-index = <0>;
 		rockchip,camera-module-facing = "back";
 		rockchip,camera-module-name = "4reel-ov9281";
@@ -145,6 +146,7 @@
 		reg = <0x60>;
 		clocks = <&ov9281_xvclk1>;
 		clock-names = "xvclk";
+		rockchip,camera-module-sync-mode = "slave";
 		rockchip,camera-module-index = <1>;
 		rockchip,camera-module-facing = "back";
 		rockchip,camera-module-name = "4reel-ov9281";

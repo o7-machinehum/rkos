@@ -26,9 +26,9 @@ fn capture_backend(s: &VisionStatus) -> &'static str {
     if s.focus != 0 {
         "single camera, native RAW10"
     } else if s.word_raw != 0 {
-        "left word RAW10 /8, right CIF /8"
+        "stereo word RAW10, software downsampling"
     } else {
-        "left CPU /8, right CIF /8"
+        "stereo RAW10, software downsampling"
     }
 }
 
@@ -37,7 +37,7 @@ fn diagnostics(s: &VisionStatus, timings: Timings) -> Value {
     let depth = if focus {
         "Paused for focus"
     } else {
-        "Packed SAD (80x50 depth grid, full overlap, adaptive and temporal checks)"
+        "Packed SAD (112x70 depth grid, four directions)"
     };
     // serde_json represents unsampled floating-point metrics (NaN) as null.
     json!({

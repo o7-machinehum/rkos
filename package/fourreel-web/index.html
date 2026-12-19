@@ -111,7 +111,7 @@
     <div class="panel row">
       <button id="capture" type="button" aria-pressed="false">Start depth capture</button>
       <label id="preview-contrast" class="check"><input id="display-contrast" type="checkbox" checked> Auto contrast</label>
-      <span id="capture-mode">Depth mode · 160 × 100</span>
+      <span id="capture-mode">Depth mode · 224 × 140</span>
       <span class="metric">Frames: <span id="frames">—</span></span>
       <span class="metric">Pair timing: <span id="pair-delta">—</span></span>
     </div>
@@ -207,7 +207,7 @@
         <li>Click the <strong>same physical feature</strong> in the left and right snapshot images. You can fine-tune the pixel coordinates below each image.</li>
         <li>Move that target to a measured <strong>far</strong> distance and repeat. Enter both distances in millimetres, then select Calibrate.</li>
       </ol>
-      <p class="muted">Use a static scene: the two sensors have independent clocks. Two distances give an approximate depth scale and offset; this does not correct lens distortion, rotation, or full camera intrinsics. For accurate metric depth, use a full stereo calibration.</p>
+      <p class="muted">Hold the camera and target still for each snapshot. Two distances give an approximate scale and offset. Lens distortion and rotation can still affect depth.</p>
       <form id="calibration" novalidate>
         <div id="snapshots"></div>
         <button type="submit">Calibrate</button>
@@ -668,12 +668,14 @@
       const metric = calibrated && Number.isFinite(scale) && scale !== 0;
       // Match stereo_sad.c and the palette in images.c. Parallax excludes the offset.
       return [33, 65, 128, 192, 255].map((index, tick) => {
-        const parallax = (index - 1) * 96 / 254;
+        const parallax = (index - 1) * (0.6 * 224) / 254;
         const cm = Math.abs(scale) / parallax / 10;
+        const color = `rgb(${index}, ${255 - Math.abs(2 * index - 255)}, ${255 - index})`;
+        const prefix = index === 33 ? '≥' : index === 255 ? '≤' : '≈';
         return {
-          color: `rgb(${index}, ${255 - Math.abs(2 * index - 255)}, ${255 - index})`,
+          color: index === 33 ? `linear-gradient(to right, rgb(1, 2, 254), ${color})` : color,
           label: metric
-            ? `${index === 255 ? '≤' : '≈'}${Math.round(cm)} cm`
+            ? `${prefix}${Math.round(cm)} cm`
             : ['Far', '', '', '', 'Near'][tick]
         };
       });
@@ -688,15 +690,15 @@
         const tick = document.createElement('span');
         const swatch = document.createElement('span');
         swatch.className = 'depth-swatch';
-        swatch.style.backgroundColor = entry.color;
+        swatch.style.background = entry.color;
         swatch.setAttribute('aria-hidden', 'true');
         tick.append(swatch, entry.label);
         return tick;
       }));
       const metric = next.calibrated && Number.isFinite(next.scale_px_mm) && next.scale_px_mm !== 0;
       $('depth-key-note').textContent = metric
-        ? 'Approximate distances at colour samples (nonlinear scale). Black = unreliable.'
-        : 'Relative depth only; calibrate for distances. Black = unreliable.';
+        ? 'Darker blues mean greater distances, including 2 m and beyond. Black = unreliable.'
+        : 'Calibrate to show approximate distances. Black = unreliable.';
     }
 
     function renderStatus(next) {
@@ -713,7 +715,7 @@
       $('capture').setAttribute('aria-pressed', String(Boolean(depthRunning)));
       $('capture-mode').textContent = focusing
         ? `Focus mode · ${next.focus_camera} · 1280 × 800 · depth paused`
-        : 'Depth mode · 160 × 100';
+        : 'Depth mode · 224 × 140';
       $('focus-capture').textContent = focusRunning ? 'Stop focus capture' : 'Start focus capture';
       $('focus-capture').setAttribute('aria-pressed', String(Boolean(focusRunning)));
       $('focus-download').hidden = !focusRunning || !next.frame;
@@ -730,7 +732,7 @@
       }
       $('frames').textContent = Number.isFinite(next.frame) ? next.frame : '—';
       $('pair-delta').textContent = Number.isFinite(next.pair_delta_ms) && next.pair_delta_ms >= 0
-        ? `${next.pair_delta_ms.toFixed(1)} ms` : '—';
+        ? `${next.pair_delta_ms.toFixed(3)} ms` : '—';
       renderDiagnostics(next.diagnostics);
       if (!settingsDirty || next.auto_exposure) {
         $('exposure').value = next.exposure;

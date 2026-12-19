@@ -1,0 +1,56 @@
+Subject: [PATCH] media: i2c: ov9281: synchronise the stereo pair over FSIN
+
+The two 4reel sensors have separate oscillators and share pin B5.
+Keep B5 as an input during setup. Use the module sync roles to drive
+VSYNC from one sensor and lock the other to it. Leave the individual
+STROBE outputs enabled.
+
+Upstream: board-specific wiring
+---
+--- a/drivers/media/i2c/ov9281.c
++++ b/drivers/media/i2c/ov9281.c
+@@ -392,13 +392,8 @@
+ 	{0x5e00, 0x00},  //color bar
+ 	{0x5d00, 0x07},
+ 	{0x5d01, 0x00},
+-	/* for vsync width 630us */
+-	{0x4311, 0xc8},
+-	{0x4312, 0x00},
+-	//{0x0100, 0x01},
+-
+-	/* for strobe */
+-	{0x3006, 0x0a},
++	/* STROBE output, shared FSIN/VSYNC input until roles are set. */
++	{0x3006, 0x08},
+ 
+ 	/* exposure control */
+ 	{0x3500, 0x00},				//exposure[19:16]
+@@ -806,6 +801,8 @@
+ 
+ static int __ov9281_start_stream(struct ov9281 *ov9281)
+ {
++	struct i2c_client *client = ov9281->client;
++	const char *sync;
+ 	int ret;
+ 
+ 	if (!ov9281->is_thunderboot) {
+@@ -824,6 +821,19 @@
+ 	if (ret)
+ 		return ret;
+ 
++	/* Set frame sync after VTS. Only the source drives the shared B5 pin. */
++	if (!of_property_read_string(client->dev.of_node,
++				     RKMODULE_CAMERA_SYNC_MODE, &sync)) {
++		if (!strcmp(sync, RKMODULE_INTERNAL_MASTER_MODE))
++			ret = ov9281_write_reg(client, 0x3006, OV9281_REG_VALUE_08BIT,
++					       0x0a); /* STROBE + VSYNC */
++		else if (!strcmp(sync, RKMODULE_SLAVE_MODE))
++			ret = ov9281_write_reg(client, 0x3823, OV9281_REG_VALUE_08BIT,
++					       0x30); /* ext_vs_en + r_init_man */
++		if (ret)
++			return ret;
++	}
++
+ 	return ov9281_write_reg(ov9281->client, OV9281_REG_CTRL_MODE,
+ 				OV9281_REG_VALUE_08BIT, OV9281_MODE_STREAMING);
+ }

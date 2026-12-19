@@ -128,26 +128,26 @@ static int service_client(struct pollfd *fd, struct Client *client, struct Visio
 void ipc_service(struct pollfd fds[IPC_FDS], struct Vision *state)
 {
     int64_t now = monotonic_ms();
+    /* Serve requests queued during depth computation before the next pair.
+     * Poll the listener only while a slot is free. All sockets are nonblocking. */
+    fds[0].events = 0;
     for (int i = 0; i < IPC_CLIENTS; ++i) {
         struct pollfd *fd = &fds[i + 1];
         struct Client *client = &clients[i];
-        if (fd->fd >= 0 && (now >= client->deadline_ms ||
-            (fd->revents && !service_client(fd, client, state))))
+        if (fd->fd < 0) {
+            int peer = accept4(fds[0].fd, NULL, NULL, SOCK_NONBLOCK | SOCK_CLOEXEC);
+            if (peer < 0) {
+                fds[0].events = POLLIN;
+                continue;
+            }
+            *fd = (struct pollfd){.fd = peer, .events = POLLIN};
+            client->deadline_ms = now + CLIENT_TIMEOUT_MS;
+        }
+        if (now >= client->deadline_ms || !service_client(fd, client, state)) {
             disconnect(fd, client);
-    }
-    if (!(fds[0].revents & POLLIN))
-        return;
-    int peer = accept4(fds[0].fd, NULL, NULL, SOCK_NONBLOCK | SOCK_CLOEXEC);
-    if (peer < 0)
-        return;
-    for (int i = 0; i < IPC_CLIENTS; ++i) {
-        if (fds[i + 1].fd < 0) {
-            fds[i + 1] = (struct pollfd){.fd = peer, .events = POLLIN};
-            clients[i].deadline_ms = now + CLIENT_TIMEOUT_MS;
-            return;
+            fds[0].events = POLLIN;
         }
     }
-    close(peer);
 }
 
 void ipc_close(struct pollfd fds[IPC_FDS])

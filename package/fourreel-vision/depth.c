@@ -11,14 +11,6 @@
 #define SEARCH_FAR_MM 5000.0
 #define SEARCH_MARGIN_PX 2
 #define ALIGNMENT_LIMIT 12
-#define NORMALIZE_RADIUS 4
-
-static uint8_t filtered[2][PIXELS], smooth[PIXELS];
-
-static double magnitude(double value)
-{
-	return value < 0 ? -value : value;
-}
 
 static inline void consider_match(int disparity, int cost, int *best,
 				  int *second, int *best_disparity)
@@ -64,11 +56,11 @@ int calibration_solve(const struct CalPoint *near, const struct CalPoint *far,
 
 	near_d = near->lx - near->rx;
 	far_d = far->lx - far->rx;
-	if (magnitude(near_d - far_d) <= 1.0)
+	if (fabs(near_d - far_d) <= 1.0)
 		return invalid(error, error_size, "Near and far disparities must differ by more than one pixel; select matching features at distinct distances.");
 	vertical = ((near->ry - near->ly) + (far->ry - far->ly)) * 0.5;
-	if (magnitude(vertical) > ALIGNMENT_LIMIT ||
-	    magnitude((near->ry - near->ly) - (far->ry - far->ly)) > 4.0)
+	if (fabs(vertical) > ALIGNMENT_LIMIT ||
+	    fabs((near->ry - near->ly) - (far->ry - far->ly)) > 4.0)
 		return invalid(error, error_size, "Vertical offsets disagree or exceed 12 pixels; align the stereo images first.");
 
 	scale = (near_d - far_d) /
@@ -87,56 +79,6 @@ int calibration_solve(const struct CalPoint *near, const struct CalPoint *far,
 	if (error && error_size)
 		error[0] = '\0';
 	return 0;
-}
-
-static void prepare_image(const uint8_t *image, uint8_t *output)
-{
-	/* The Bayer-preserving downsamplers produce alternating sample phases.
-	 * Smooth the phase pattern before removing local brightness offsets. */
-	for (int y = 0; y < DEPTH_H; ++y) {
-		const uint8_t *above = image + (y > 0 ? y - 1 : y) * DEPTH_W;
-		const uint8_t *row = image + y * DEPTH_W;
-		const uint8_t *below = image + (y + 1 < DEPTH_H ? y + 1 : y) * DEPTH_W;
-		for (int x = 0; x < DEPTH_W; ++x) {
-			int l = x > 0 ? x - 1 : x;
-			int r = x + 1 < DEPTH_W ? x + 1 : x;
-			int sum = above[l] + 2 * above[x] + above[r] +
-				 2 * (row[l] + 2 * row[x] + row[r]) +
-				 below[l] + 2 * below[x] + below[r];
-			smooth[y * DEPTH_W + x] = (sum + 8) / 16;
-		}
-	}
-
-	/* Rolling column sums keep the 9x9 local mean small and inexpensive. */
-	unsigned columns[DEPTH_W] = {0};
-	for (int y = 0; y <= NORMALIZE_RADIUS; ++y)
-		for (int x = 0; x < DEPTH_W; ++x)
-			columns[x] += smooth[y * DEPTH_W + x];
-	for (int y = 0; y < DEPTH_H; ++y) {
-		int top = y > NORMALIZE_RADIUS ? y - NORMALIZE_RADIUS : 0;
-		int bottom = y + NORMALIZE_RADIUS < DEPTH_H ? y + NORMALIZE_RADIUS : DEPTH_H - 1;
-		unsigned sum = 0;
-		for (int x = 0; x < NORMALIZE_RADIUS; ++x)
-			sum += columns[x];
-		for (int x = 0; x < DEPTH_W; ++x) {
-			int left = x > NORMALIZE_RADIUS ? x - NORMALIZE_RADIUS : 0;
-			int right = x + NORMALIZE_RADIUS < DEPTH_W ? x + NORMALIZE_RADIUS : DEPTH_W - 1;
-			if (x + NORMALIZE_RADIUS < DEPTH_W)
-				sum += columns[right];
-			if (x > NORMALIZE_RADIUS)
-				sum -= columns[left - 1];
-			unsigned area = (right - left + 1) * (bottom - top + 1);
-			int mean = (sum + area / 2) / area;
-			int value = 128 + 3 * (smooth[y * DEPTH_W + x] - mean);
-			output[y * DEPTH_W + x] = value < 0 ? 0 : value > 255 ? 255 : value;
-		}
-		for (int x = 0; x < DEPTH_W; ++x) {
-			if (y >= NORMALIZE_RADIUS)
-				columns[x] -= smooth[top * DEPTH_W + x];
-			if (bottom + 1 < DEPTH_H)
-				columns[x] += smooth[(bottom + 1) * DEPTH_W + x];
-		}
-	}
 }
 
 static void update_alignment(const uint8_t *left, const uint8_t *right,
@@ -209,47 +151,24 @@ void depth_compute(const uint8_t *left, const uint8_t *right,
 		   uint16_t *depth_mm)
 {
 	int min_d = 0, max_d = MAX_DISPARITY, vertical = 0;
-	int calibrated = cal && cal->valid;
 
-	if (!left || !right || !visual || !depth_mm)
-		return;
 	memset(visual, 0, PIXELS);
 	memset(depth_mm, 0, PIXELS * sizeof(*depth_mm));
-	prepare_image(left, filtered[0]);
-	prepare_image(right, filtered[1]);
-	if (!calibrated && state) {
-		update_alignment(filtered[0], filtered[1], state);
+	if (!cal->valid) {
+		update_alignment(left, right, state);
 		vertical = state->vertical_px;
-	}
-	if (calibrated) {
-		double lower;
-		double upper;
-
-		vertical = (int)(cal->vertical_px +
-				 (cal->vertical_px >= 0 ? 0.5 : -0.5));
+	} else {
+		vertical = (int)round(cal->vertical_px);
 		/* Camera order determines the sign of scale, not physical distance. */
 		double near_d = cal->offset_px + cal->scale_px_mm / SEARCH_NEAR_MM;
 		double far_d = cal->offset_px + cal->scale_px_mm / SEARCH_FAR_MM;
-		lower = floor(fmin(near_d, far_d)) - SEARCH_MARGIN_PX;
-		upper = ceil(fmax(near_d, far_d)) + SEARCH_MARGIN_PX;
+		double lower = floor(fmin(near_d, far_d)) - SEARCH_MARGIN_PX;
+		double upper = ceil(fmax(near_d, far_d)) + SEARCH_MARGIN_PX;
 		if (!isfinite(lower) || !isfinite(upper))
 			return;
-		if (lower < -MAX_DISPARITY)
-			min_d = -MAX_DISPARITY;
-		else if (lower > MAX_DISPARITY)
-			min_d = MAX_DISPARITY;
-		else
-			min_d = (int)lower;
-		if (upper > MAX_DISPARITY)
-			max_d = MAX_DISPARITY;
-		else if (upper < -MAX_DISPARITY)
-			max_d = -MAX_DISPARITY;
-		else
-			max_d = (int)upper;
-		if (min_d > max_d)
-			return;
+		min_d = (int)fmax(-MAX_DISPARITY, fmin(MAX_DISPARITY, lower));
+		max_d = (int)fmax(-MAX_DISPARITY, fmin(MAX_DISPARITY, upper));
 	}
 
-	stereo_sad_compute(filtered[0], filtered[1], left, right, min_d, max_d,
-			   vertical, cal, calibrated ? state : NULL, visual, depth_mm);
+	stereo_sad_compute(left, right, min_d, max_d, vertical, cal, visual, depth_mm);
 }

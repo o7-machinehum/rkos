@@ -6,7 +6,6 @@
 #include <fcntl.h>
 #include <linux/rkcif-config.h>
 #include <linux/videodev2.h>
-#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -16,8 +15,8 @@
 #include <unistd.h>
 
 #define FOCUS_INTERVAL_MS 250
-#define MAX_PAIR_DELTA_US 20000
-#define HISTORY_TIMEOUT_MS 100
+/* Allow interrupt jitter, but reject startup frames before FSIN locks. */
+#define MAX_PAIR_DELTA_US 2000
 
 static int xioctl(int fd, unsigned long request, void *arg)
 {
@@ -83,8 +82,6 @@ static void camera_close(struct Camera *camera)
     camera->fd = -1;
     camera->streaming = 0;
     camera->buffer_count = 0;
-    camera->fresh = 0;
-    camera->unpack_ms = 0;
 }
 
 /* These CIF nodes expose a single plane through the multi-plane V4L2 API. */
@@ -119,32 +116,28 @@ static int check_capabilities(int fd)
     return -1;
 }
 
-static int configure_format(struct Camera *camera, int scaled)
+static int configure_format(struct Camera *camera)
 {
-    unsigned width = scaled ? DEPTH_W : RAW_W;
-    unsigned height = scaled ? DEPTH_H : RAW_H;
-    camera->scaled = scaled;
-    camera->height = height;
     /* A driver without word-aligned RAW10 support falls back to packed pixels. */
     int mode = CSI_LVDS_MEM_WORD_LOW_ALIGN;
-    camera->word_raw = !scaled && xioctl(camera->fd, RKCIF_CMD_SET_CSI_MEMORY_MODE, &mode) == 0;
+    camera->word_raw = xioctl(camera->fd, RKCIF_CMD_SET_CSI_MEMORY_MODE, &mode) == 0;
 
     struct v4l2_format format = {.type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE};
     struct v4l2_pix_format_mplane *pixels = &format.fmt.pix_mp;
-    pixels->width = width;
-    pixels->height = height;
+    pixels->width = RAW_W;
+    pixels->height = RAW_H;
     pixels->pixelformat = V4L2_PIX_FMT_Y10;
     pixels->field = V4L2_FIELD_NONE;
     pixels->num_planes = 1;
     if (xioctl(camera->fd, VIDIOC_S_FMT, &format) < 0)
         return -1;
 
-    unsigned minimum_stride = scaled || camera->word_raw ? width * 2 : width * 5 / 4;
+    unsigned minimum_stride = camera->word_raw ? RAW_W * 2 : RAW_W * 5 / 4;
     camera->stride = pixels->plane_fmt[0].bytesperline;
-    if (pixels->width != width || pixels->height != height ||
+    if (pixels->width != RAW_W || pixels->height != RAW_H ||
         pixels->pixelformat != V4L2_PIX_FMT_Y10 || pixels->num_planes != 1 ||
         camera->stride < minimum_stride ||
-        pixels->plane_fmt[0].sizeimage < (uint64_t)camera->stride * height) {
+        pixels->plane_fmt[0].sizeimage < (uint64_t)camera->stride * RAW_H) {
         errno = EINVAL;
         return -1;
     }
@@ -181,25 +174,21 @@ static int map_buffers(struct Camera *camera)
     return 0;
 }
 
-static int camera_open(struct Camera *camera, const char *path, int scaled)
+static int camera_open(struct Camera *camera, const char *path)
 {
     camera->fd = open(path, O_RDWR | O_NONBLOCK | O_CLOEXEC);
     if (camera->fd < 0)
         return -1;
     enum v4l2_buf_type type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
-    if (check_capabilities(camera->fd) < 0 || configure_format(camera, scaled) < 0 ||
+    if (check_capabilities(camera->fd) < 0 || configure_format(camera) < 0 ||
         map_buffers(camera) < 0 || xioctl(camera->fd, VIDIOC_STREAMON, &type) < 0)
         return -1; /* capture_start unwinds both cameras, including partial mappings. */
     camera->streaming = 1;
     return 0;
 }
 
-static int find_camera_nodes(char paths[2][32], int full_resolution)
+static int find_camera_nodes(char paths[2][32])
 {
-    const char *names[2] = {
-        full_resolution ? "stream_cif_mipi_id0" : "rkcif_scale_ch0",
-        "stream_cif_mipi_id0",
-    };
     const char *buses[2] = {
         "platform:rkcif-mipi-lvds",
         "platform:rkcif-mipi-lvds1",
@@ -223,7 +212,7 @@ static int find_camera_nodes(char paths[2][32], int full_resolution)
             continue;
         name[strcspn(name, "\r\n")] = 0;
 
-        if (strcmp(name, names[0]) && strcmp(name, names[1]))
+        if (strcmp(name, "stream_cif_mipi_id0"))
             continue;
         snprintf(device, sizeof(device), "/dev/video%d", number);
         int fd = open(device, O_RDWR | O_NONBLOCK);
@@ -234,7 +223,7 @@ static int find_camera_nodes(char paths[2][32], int full_resolution)
         close(fd);
         errno = saved_errno;
         for (int target = 0; target < 2; ++target)
-            if (queried == 0 && !strcmp(name, names[target]) &&
+            if (queried == 0 &&
                 !strcmp((const char *)capability.bus_info, buses[target]))
                 snprintf(paths[target], 32, "%s", device);
     }
@@ -279,7 +268,7 @@ void capture_stop(struct Vision *state)
     state->frame = 0;
     detection_stop();
     state->stereo = (struct StereoState){0};
-    state->last_pair_ms = 0;
+    state->last_focus_ms = 0;
     state->ae_last_frame = 0;
     state->diagnostics.raw_fps[0] = state->diagnostics.raw_fps[1] = 0;
     state->diagnostics.output_fps = 0;
@@ -294,7 +283,7 @@ int capture_start(struct Vision *state)
 
     if (state->capture)
         return 0;
-    if (find_camera_nodes(paths, state->focus_mode) < 0 ||
+    if (find_camera_nodes(paths) < 0 ||
         apply_sensor_settings(state->exposure, state->gain) < 0)
         goto fail;
     if (state->focus_mode) {
@@ -303,13 +292,13 @@ int capture_start(struct Vision *state)
         if (!state->focus_bmp)
             goto fail;
         init_focus_bmp(state->focus_bmp);
-        if (camera_open(&state->cameras[index], paths[index], 0) < 0)
+        if (camera_open(&state->cameras[index], paths[index]) < 0)
             goto fail;
-    } else if (camera_open(&state->cameras[0], paths[0], 1) < 0 ||
-               camera_open(&state->cameras[1], paths[1], 0) < 0) {
+    } else if (camera_open(&state->cameras[0], paths[0]) < 0 ||
+               camera_open(&state->cameras[1], paths[1]) < 0) {
         goto fail;
     }
-    state->cameras[0].fresh = state->cameras[1].fresh = 0;
+    state->cameras[0].pending = state->cameras[1].pending = -1;
     state->cameras[0].last_frame_ms = state->cameras[1].last_frame_ms = monotonic_ms();
     state->diagnostics = (struct Diagnostics){0};
     state->capture = 1;
@@ -322,55 +311,6 @@ fail:
     return -1;
 }
 
-static void finish_frame(struct Vision *state, int64_t start_us, double unpack_ms)
-{
-    struct Diagnostics *d = &state->diagnostics;
-    state->frame++;
-    int64_t ae_start_us = monotonic_us();
-    auto_exposure_update(state);
-    int64_t completed_us = monotonic_us();
-    timing_sample(&d->auto_exposure, (completed_us - ae_start_us) / 1000.0);
-    timing_sample(&d->unpack_work, unpack_ms);
-    timing_sample(&d->process, unpack_ms + (completed_us - start_us) / 1000.0);
-    fps_sample(&d->output_fps, &d->output_fps_samples, &d->last_output_us, completed_us);
-}
-
-static void pair_if_ready(struct Vision *state)
-{
-    struct Camera *a = &state->cameras[0];
-    struct Camera *b = &state->cameras[1];
-    if (!a->fresh || !b->fresh)
-        return;
-    int64_t delta = a->timestamp_us - b->timestamp_us;
-    if (llabs(delta) > MAX_PAIR_DELTA_US) {
-        /* Keep the newer frame until its free-running partner catches up. */
-        int older = delta < 0 ? 0 : 1;
-        state->cameras[older].fresh = 0;
-        state->cameras[older].unpack_ms = 0;
-        state->diagnostics.sync_dropped[older]++;
-        return;
-    }
-    double unpack_ms = a->unpack_ms + b->unpack_ms;
-    a->fresh = b->fresh = 0;
-    a->unpack_ms = b->unpack_ms = 0;
-    int64_t now = monotonic_ms();
-    int64_t process_start_us = monotonic_us();
-    const struct Camera *left = &state->cameras[LEFT_CAMERA];
-    const struct Camera *right = &state->cameras[RIGHT_CAMERA];
-    memcpy(state->latest[0], left->image, PIXELS);
-    memcpy(state->latest[1], right->image, PIXELS);
-    int64_t depth_start_us = monotonic_us();
-    if (now - state->last_pair_ms > HISTORY_TIMEOUT_MS)
-        memset(state->stereo.history, 0, sizeof(state->stereo.history));
-    depth_compute(state->latest[0], state->latest[1], &state->calibration, &state->stereo,
-                  state->depth_visual, state->depth_mm);
-    timing_sample(&state->diagnostics.depth,
-                  (monotonic_us() - depth_start_us) / 1000.0);
-    state->pair_delta_ms = fabs((double)delta) / 1000.0;
-    state->last_pair_ms = now;
-    finish_frame(state, process_start_us, unpack_ms);
-}
-
 static int requeue(struct Vision *state, struct Camera *camera, unsigned index)
 {
     if (camera_queue(camera, index) == 0)
@@ -379,72 +319,117 @@ static int requeue(struct Vision *state, struct Camera *camera, unsigned index)
     return -1;
 }
 
-static int process_buffer(struct Vision *state, int index, const struct v4l2_buffer *buffer)
+static int release_pending(struct Vision *state, struct Camera *camera)
 {
-    struct Camera *camera = &state->cameras[index];
-    struct Diagnostics *d = &state->diagnostics;
-    if (buffer->index >= camera->buffer_count) {
-        snprintf(state->error, sizeof(state->error), "invalid camera frame");
-        return -1;
-    }
-    int64_t timestamp_us = (int64_t)buffer->timestamp.tv_sec * 1000000 + buffer->timestamp.tv_usec;
-    d->raw_frames[index]++;
-    fps_sample(&d->raw_fps[index], &d->raw_fps_samples[index],
-               &d->last_raw_timestamp_us[index], timestamp_us);
-    if (buffer->flags & V4L2_BUF_FLAG_ERROR)
-        return requeue(state, camera, buffer->index);
+    int index = camera->pending;
+    camera->pending = -1;
+    return requeue(state, camera, index);
+}
 
-    const struct CameraBuffer *frame = &camera->buffers[buffer->index];
-    size_t bytes = buffer->m.planes[0].bytesused;
-    if (bytes < (size_t)camera->stride * camera->height || bytes > frame->length) {
-        snprintf(state->error, sizeof(state->error), "short camera frame");
-        return -1;
-    }
-    camera->last_frame_ms = monotonic_ms();
-    if (state->focus_mode && state->last_pair_ms &&
-        camera->last_frame_ms - state->last_pair_ms < FOCUS_INTERVAL_MS) {
-        d->skipped_frames[index]++;
-        return requeue(state, camera, buffer->index);
+/* Select both DMA buffers before unpacking either image. A new sensor frame
+ * can arrive during unpacking, even when both exposures start together. */
+static int process_pending(struct Vision *state)
+{
+    struct Camera *cameras = state->cameras;
+    struct Diagnostics *d = &state->diagnostics;
+    if (!state->focus_mode) {
+        if (cameras[0].pending < 0 || cameras[1].pending < 0)
+            return 0;
+        int64_t delta = cameras[0].timestamp_us - cameras[1].timestamp_us;
+        if (llabs(delta) > MAX_PAIR_DELTA_US) {
+            int older = delta < 0 ? 0 : 1;
+            d->sync_dropped[older]++;
+            return release_pending(state, &cameras[older]);
+        }
+        state->pair_delta_ms = llabs(delta) / 1000.0;
     }
 
     int64_t start_us = monotonic_us();
-    unpack_frame(state, index, frame->data);
-    camera->unpack_ms = (monotonic_us() - start_us) / 1000.0;
-    timing_sample(&d->unpack[index], camera->unpack_ms);
-    d->decoded_frames[index]++;
-    camera->timestamp_us = timestamp_us;
-    camera->fresh = 1;
-
-    /* Return the DMA buffer before doing depth or sensor control work. */
-    if (requeue(state, camera, buffer->index) < 0)
-        return -1;
-    if (state->focus_mode) {
-        state->last_pair_ms = monotonic_ms();
-        finish_frame(state, monotonic_us(), camera->unpack_ms);
-    } else {
-        pair_if_ready(state);
+    for (int i = 0; i < 2; ++i) {
+        struct Camera *camera = &cameras[i];
+        if (camera->pending < 0)
+            continue;
+        int64_t unpack_us = monotonic_us();
+        unpack_frame(state, i, camera->buffers[camera->pending].data);
+        timing_sample(&d->unpack[i], (monotonic_us() - unpack_us) / 1000.0);
+        d->decoded_frames[i]++;
+        if (release_pending(state, camera) < 0)
+            return -1;
     }
+    int64_t unpacked_us = monotonic_us();
+    timing_sample(&d->unpack_work, (unpacked_us - start_us) / 1000.0);
+    if (state->focus_mode) {
+        state->last_focus_ms = monotonic_ms();
+    } else {
+        depth_compute(state->latest[0], state->latest[1], &state->calibration, &state->stereo,
+                      state->depth_visual, state->depth_mm);
+        timing_sample(&d->depth, (monotonic_us() - unpacked_us) / 1000.0);
+    }
+    state->frame++;
+    int64_t ae_start_us = monotonic_us();
+    auto_exposure_update(state);
+    int64_t completed_us = monotonic_us();
+    timing_sample(&d->auto_exposure, (completed_us - ae_start_us) / 1000.0);
+    timing_sample(&d->process, (completed_us - start_us) / 1000.0);
+    fps_sample(&d->output_fps, &d->output_fps_samples, &d->last_output_us, completed_us);
     return 0;
 }
 
 void camera_drain(struct Vision *state, int index)
 {
     struct Camera *camera = &state->cameras[index];
-    /* Limit each turn so busy cameras cannot starve commands or the other sensor. */
+    struct Diagnostics *d = &state->diagnostics;
+
+    /* Depth can take several sensor periods. Decode only the newest good frame. */
     for (unsigned i = 0; i < camera->buffer_count; ++i) {
         struct v4l2_plane plane = {0};
         struct v4l2_buffer buffer = camera_buffer(0, &plane);
         if (xioctl(camera->fd, VIDIOC_DQBUF, &buffer) < 0) {
             if (errno == EAGAIN)
-                return;
+                break;
             snprintf(state->error, sizeof(state->error), "camera dequeue failed: %s",
                      strerror(errno));
-            capture_stop(state);
-            return;
+            goto fail;
         }
-        if (process_buffer(state, index, &buffer) < 0) {
-            capture_stop(state);
-            return;
+        if (buffer.index >= camera->buffer_count) {
+            snprintf(state->error, sizeof(state->error), "invalid camera frame");
+            goto fail;
         }
+        int64_t stamp = (int64_t)buffer.timestamp.tv_sec * 1000000 + buffer.timestamp.tv_usec;
+        d->raw_frames[index]++;
+        fps_sample(&d->raw_fps[index], &d->raw_fps_samples[index],
+                   &d->last_raw_timestamp_us[index], stamp);
+        if (buffer.flags & V4L2_BUF_FLAG_ERROR) {
+            if (requeue(state, camera, buffer.index) < 0)
+                goto fail;
+            continue;
+        }
+        if (plane.bytesused < (size_t)camera->stride * RAW_H ||
+            plane.bytesused > camera->buffers[buffer.index].length) {
+            snprintf(state->error, sizeof(state->error), "short camera frame");
+            goto fail;
+        }
+        if (camera->pending >= 0) {
+            if (release_pending(state, camera) < 0)
+                goto fail;
+            d->skipped_frames[index]++;
+        }
+        camera->pending = buffer.index;
+        camera->timestamp_us = stamp;
+        camera->last_frame_ms = monotonic_ms();
     }
+    if (camera->pending < 0)
+        return;
+    if (state->focus_mode && state->last_focus_ms &&
+        camera->last_frame_ms - state->last_focus_ms < FOCUS_INTERVAL_MS) {
+        d->skipped_frames[index]++;
+        if (release_pending(state, camera) < 0)
+            goto fail;
+    } else if (process_pending(state) < 0) {
+        goto fail;
+    }
+    return;
+
+fail:
+    capture_stop(state);
 }

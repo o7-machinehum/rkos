@@ -47,7 +47,7 @@ static struct Reply status_reply(const struct Vision *state)
         .capture = state->capture,
         .focus = state->focus_mode,
         .right = state->focus_side,
-        .word_raw = state->cameras[LEFT_CAMERA].word_raw,
+        .word_raw = state->cameras[0].word_raw && state->cameras[1].word_raw,
         .pair_delta_ms = state->frame && !state->focus_mode ? state->pair_delta_ms : -1,
         .detection_enabled = state->detection_enabled,
         .detection_failed = detection_failed(),

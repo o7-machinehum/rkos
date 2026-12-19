@@ -11,6 +11,12 @@
 #define DETECTION_FILE SETTINGS_DIR "/vision.json"
 #define CALIBRATION_FILE SETTINGS_DIR "/4reel-web.calibration"
 
+/* Keep the original 4REELCAL3 pixel units on NOR, including on recalibration. */
+#define CAL_W 160
+#define CAL_H 100
+#define CAL_SCALE ((double)DEPTH_W / CAL_W)
+_Static_assert(DEPTH_W * CAL_H == DEPTH_H * CAL_W, "calibration aspect ratio");
+
 static int settings_mounted(void)
 {
     struct stat settings, root;
@@ -56,8 +62,8 @@ int save_calibration(const struct Calibration *cal)
 {
     char data[160];
     int length = snprintf(data, sizeof(data), "4REELCAL3 %d %d %d %.17g %.17g %.17g 1\n",
-                          DEPTH_W, DEPTH_H, cal->valid, cal->offset_px,
-                          cal->scale_px_mm, cal->vertical_px);
+                          CAL_W, CAL_H, cal->valid, cal->offset_px / CAL_SCALE,
+                          cal->scale_px_mm / CAL_SCALE, cal->vertical_px / CAL_SCALE);
     if (length < 0 || (size_t)length >= sizeof(data))
         return -1;
     return save_file(CALIBRATION_FILE, CALIBRATION_FILE ".tmp", data);
@@ -75,13 +81,16 @@ static void load_calibration(struct Vision *state)
                &width, &height, &valid,
                &calibration.offset_px, &calibration.scale_px_mm,
                &calibration.vertical_px, &swapped) == 7 &&
-        width == DEPTH_W && height == DEPTH_H &&
+        width == CAL_W && height == CAL_H &&
         /* Calibration from the old unchecked order needs new snapshots. */
         (valid == 0 || valid == 1) && swapped == 1 &&
         isfinite(calibration.offset_px) &&
         isfinite(calibration.scale_px_mm) &&
         isfinite(calibration.vertical_px) &&
         (!valid || calibration.scale_px_mm != 0)) {
+        calibration.offset_px *= CAL_SCALE;
+        calibration.scale_px_mm *= CAL_SCALE;
+        calibration.vertical_px *= CAL_SCALE;
         calibration.valid = valid;
         state->calibration = calibration;
     }
