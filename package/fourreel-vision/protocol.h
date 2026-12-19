@@ -1,0 +1,103 @@
+#ifndef FOURREEL_PROTOCOL_H
+#define FOURREEL_PROTOCOL_H
+
+#include <stdint.h>
+#include "depth.h"
+
+/* Local SOCK_STREAM connection: one request, one reply header, then length bytes.
+ * Both peers run on the same machine. Use fixed-width fields and native byte order.
+ * Bump the version and regenerate the Rust bindings when changing the layout. */
+#define VISION_SOCKET "/run/4reel-vision.sock"
+#define VISION_VERSION 1
+#define VISION_MAX_PAYLOAD 1048576
+
+#define VISION_STATUS 1
+#define VISION_PREVIEW 2
+#define VISION_DETECTIONS 3
+#define VISION_FOCUS_BMP 4
+#define VISION_CAMERA_BMP 5
+#define VISION_DEPTH_BMP 6
+#define VISION_DEPTH_PGM 7
+#define VISION_SNAPSHOT_BMP 8
+#define VISION_CAPTURE 9
+#define VISION_DETECTION 10
+#define VISION_SETTINGS 11
+#define VISION_SNAPSHOT 12
+#define VISION_CALIBRATE 13
+
+/* The sensor shows alternating-row artifacts near its nominal 3652-line limit. */
+#define VISION_MIN_EXPOSURE 4
+#define VISION_MAX_EXPOSURE 3500
+#define VISION_MIN_GAIN 16
+#define VISION_MAX_GAIN 248
+
+struct VisionRequest {
+    uint32_t version;
+    uint32_t operation;
+    int32_t enabled;
+    int32_t focus;
+    int32_t right;
+    int32_t far_slot;
+    int32_t exposure;
+    int32_t gain;
+    int32_t auto_exposure;
+    int32_t reserved;
+    struct CalPoint near_point;
+    struct CalPoint far_point;
+};
+
+/* Successful controls return no payload. Errors carry a UTF-8 description. */
+#define VISION_OK 0
+#define VISION_INVALID 1
+#define VISION_CONFLICT 2
+#define VISION_UNAVAILABLE 3
+#define VISION_IO_ERROR 4
+
+struct VisionReply {
+    uint32_t version;
+    uint32_t result;
+    uint32_t length;
+};
+
+/* Counters use physical left/right order. NaN marks an unsampled metric. */
+struct VisionStatus {
+    uint64_t frame;
+    uint64_t raw[2];
+    uint64_t decoded[2];
+    uint64_t skipped[2];
+    uint64_t sync_dropped[2];
+    double raw_fps[2];
+    double output_fps;
+    double unpack_ms[2];
+    double unpack_work_ms;
+    double depth_ms;
+    double ae_ms;
+    double process_ms;
+    double sad_ms;
+    double pair_delta_ms;
+    double ae_clipped_percent;
+    double offset_px;
+    double scale_px_mm;
+    double vertical_px;
+    double auto_vertical_px;
+    double accel[3];
+    uint32_t sad_passes;
+    int32_t capture;
+    int32_t focus;
+    int32_t right;
+    int32_t word_raw;
+    int32_t detection_enabled;
+    int32_t detection_failed;
+    int32_t exposure;
+    int32_t gain;
+    int32_t auto_exposure;
+    int32_t ae_level[2];
+    int32_t calibrated;
+    int32_t accel_valid;
+    uint8_t error[128];
+};
+
+#define VISION_RAW_W 1280
+#define VISION_RAW_H 800
+
+#endif

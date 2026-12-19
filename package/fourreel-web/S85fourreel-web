@@ -1,26 +1,25 @@
 #!/bin/sh
 
 DAEMON=/usr/bin/4reel-web
-PIDFILE=/var/run/4reel-web.pid
+PIDFILE=/run/4reel-web.pid
+
+start() {
+	# Serve both USB and Ethernet while the vision daemon keeps running independently.
+	start-stop-daemon -S -q -b -m -p "$PIDFILE" -x "$DAEMON"
+}
+
+stop() {
+	start-stop-daemon -K -q -p "$PIDFILE" -x "$DAEMON" || return 1
+	# Wait for the old listener to exit before starting a replacement on port 80.
+	for i in 1 2 3; do
+		start-stop-daemon -K -q -t -p "$PIDFILE" -x "$DAEMON" || return 0
+		sleep 1
+	done
+	return 1
+}
 
 case "$1" in
-	start)
-		# Listen on every interface: USB (192.168.77.1) and the DHCP address on eth0.
-		printf 'Starting 4reel web dashboard: '
-		start-stop-daemon -S -q -b -m -p "$PIDFILE" -x "$DAEMON" -- --bind 0.0.0.0
-		[ $? = 0 ] && echo OK || { echo FAIL; exit 1; }
-		;;
-	stop)
-		printf 'Stopping 4reel web dashboard: '
-		start-stop-daemon -K -q -p "$PIDFILE"
-		[ $? = 0 ] && echo OK || { echo FAIL; exit 1; }
-		;;
-	restart)
-		"$0" stop
-		"$0" start
-		;;
-	*)
-		echo "Usage: $0 {start|stop|restart}"
-		exit 1
-		;;
+	start|stop) "$1" ;;
+	restart) stop && start ;;
+	*) echo "Usage: $0 {start|stop|restart}"; exit 1 ;;
 esac

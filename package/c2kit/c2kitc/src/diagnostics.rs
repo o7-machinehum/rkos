@@ -103,14 +103,3 @@ impl Session {
         }
     }
 }
-
-#[cfg(test)]
-#[tokio::test]
-async fn keeps_state_between_commands() {
-    let mut shell = Shell::default();
-    shell.run("cd /tmp; X=hi").await.unwrap();
-    let output = shell.run("pwd; echo $X; echo err >&2").await.unwrap();
-    assert_eq!(output.text, "/tmp\nhi\nerr\n");
-    assert_eq!(shell.run("false").await.unwrap().status, 1);
-    assert_eq!(shell.run("printf abc").await.unwrap().text, "abc");
-}

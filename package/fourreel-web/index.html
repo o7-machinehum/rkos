@@ -666,8 +666,7 @@
 
     function depthLegend(calibrated, scale) {
       const metric = calibrated && Number.isFinite(scale) && scale !== 0;
-      // Same quantized palette and parallax mapping as depth.c/rve_sad.c
-      // and init_bmp() in server.c. Offset is already removed from parallax.
+      // Match stereo_sad.c and the palette in images.c. Parallax excludes the offset.
       return [33, 65, 128, 192, 255].map((index, tick) => {
         const parallax = (index - 1) * 96 / 254;
         const cm = Math.abs(scale) / parallax / 10;

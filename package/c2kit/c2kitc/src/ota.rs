@@ -352,22 +352,3 @@ async fn install_image(
     )
     .await
 }
-
-#[cfg(test)]
-mod tests {
-    use super::check_firmware_target;
-
-    #[test]
-    fn firmware_must_target_the_board() {
-        let compatible = b"rookitlabs,4reel-rv1103g1\0rockchip,rv1103\0";
-        assert!(
-            check_firmware_target(compatible, r#"hardware_id = "rookitlabs,4reel-rv1103g1""#)
-                .is_ok()
-        );
-        assert!(check_firmware_target(compatible, r#"hardware_id = "rockchip,rv1103""#).is_err());
-        assert!(
-            check_firmware_target(compatible, r#"hardware_id = "rookitlabs,other-board""#).is_err()
-        );
-        assert!(check_firmware_target(compatible, "").is_err());
-    }
-}

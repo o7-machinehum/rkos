@@ -1,8 +1,9 @@
 config BR2_PACKAGE_FOURREEL_WEB
 	bool "4reel camera web dashboard"
 	depends on BR2_arm && BR2_ARM_EABIHF
-	select BR2_PACKAGE_ROCKCHIP_RVE
-	select BR2_PACKAGE_FOURREEL_YOLO
+	depends on BR2_TOOLCHAIN_HAS_THREADS && BR2_USE_MMU
+	depends on BR2_PACKAGE_HOST_RUSTC_TARGET_ARCH_SUPPORTS
+	select BR2_PACKAGE_HOST_RUSTC
+	select BR2_PACKAGE_FOURREEL_VISION
 	help
-	  Device-hosted stereo preview, approximate calibration and depth map,
-	  YOLOv5 detection, camera controls, and accelerometer status.
+	  Rust HTTP server and dashboard for the local 4reel vision service.

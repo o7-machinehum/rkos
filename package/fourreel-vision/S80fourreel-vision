@@ -1,0 +1,24 @@
+#!/bin/sh
+
+DAEMON=/usr/bin/4reel-vision
+PIDFILE=/run/4reel-vision.pid
+
+start() {
+	start-stop-daemon -S -q -b -m -p "$PIDFILE" -x "$DAEMON"
+}
+
+stop() {
+	start-stop-daemon -K -q -p "$PIDFILE" -x "$DAEMON" || return 1
+	# The accelerometer can take a second to finish its last read.
+	for i in 1 2 3 4 5; do
+		[ ! -S /run/4reel-vision.sock ] && return 0
+		sleep 1
+	done
+	[ ! -S /run/4reel-vision.sock ]
+}
+
+case "$1" in
+	start|stop) "$1" ;;
+	restart) stop && start ;;
+	*) echo "Usage: $0 {start|stop|restart}"; exit 1 ;;
+esac

@@ -256,11 +256,8 @@ static void close_model(struct Model *model)
     model->api.destroy(model->ctx);
 }
 
-int main(int argc, char **argv)
+int main(void)
 {
-    (void)argv;
-    if (argc != 1)
-        return 2;
     struct Model model = {0};
     if (!load_model(&model)) {
         fprintf(stderr, "Could not load YOLOv5 Nano.\n");

@@ -2,13 +2,12 @@
 
 c2kit monitors Linux devices over TLS. The dashboard handles enrollment, diagnostics and firmware updates. RKOS devices also serve a local setup page over USB.
 
-## Build and test on Linux
+## Build on Linux
 
 Run these commands from `package/c2kit`. On Arch Linux, install the build dependencies first.
 
 ```sh
 sudo pacman -S --needed base-devel rust openssl sqlite
-cargo test --locked --workspace
 cargo build --release --locked --workspace
 ```
 

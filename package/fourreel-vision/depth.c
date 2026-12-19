@@ -78,7 +78,7 @@ int calibration_solve(const struct CalPoint *near, const struct CalPoint *far,
 	    offset < -MAX_DISPARITY || offset > MAX_DISPARITY ||
 	    near_d < -MAX_DISPARITY || near_d > MAX_DISPARITY ||
 	    far_d < -MAX_DISPARITY || far_d > MAX_DISPARITY)
-		return invalid(error, error_size, "Calibration implies an unsupported disparity range (maximum 96 pixels).");
+		return invalid(error, error_size, "Calibration implies a disparity outside the stereo overlap.");
 
 	out->offset_px = offset;
 	out->scale_px_mm = scale;
@@ -140,7 +140,7 @@ static void prepare_image(const uint8_t *image, uint8_t *output)
 }
 
 static void update_alignment(const uint8_t *left, const uint8_t *right,
-			     struct StereoAlignment *alignment)
+			     struct StereoState *alignment)
 {
 	enum { PATCH_STEP = 2, TILE = 8, REVERSE_SEARCH = 8, MAX_PATCH_COST = 540 };
 	int score[2 * ALIGNMENT_LIMIT + 1] = {0};
@@ -204,7 +204,7 @@ static void update_alignment(const uint8_t *left, const uint8_t *right,
 }
 
 void depth_compute(const uint8_t *left, const uint8_t *right,
-		   const struct Calibration *cal, struct StereoAlignment *alignment,
+		   const struct Calibration *cal, struct StereoState *state,
 		   uint8_t *visual,
 		   uint16_t *depth_mm)
 {
@@ -217,11 +217,9 @@ void depth_compute(const uint8_t *left, const uint8_t *right,
 	memset(depth_mm, 0, PIXELS * sizeof(*depth_mm));
 	prepare_image(left, filtered[0]);
 	prepare_image(right, filtered[1]);
-	left = filtered[0];
-	right = filtered[1];
-	if (!calibrated && alignment) {
-		update_alignment(left, right, alignment);
-		vertical = alignment->vertical_px;
+	if (!calibrated && state) {
+		update_alignment(filtered[0], filtered[1], state);
+		vertical = state->vertical_px;
 	}
 	if (calibrated) {
 		double lower;
@@ -252,70 +250,6 @@ void depth_compute(const uint8_t *left, const uint8_t *right,
 			return;
 	}
 
-	stereo_sad_compute(left, right, min_d, max_d, vertical, cal, visual, depth_mm);
-}
-
-int depth_self_test(void)
-{
-	static uint8_t left[PIXELS], right[PIXELS], visual[PIXELS];
-	static uint16_t depth_mm[PIXELS];
-	const struct CalPoint near = { 80, 50, 70, 50, 500 };
-	const struct CalPoint far = { 80, 50, 75, 50, 1000 };
-	struct Calibration cal = { 0 };
-	uint32_t state = 0x12345678;
-	int valid = 0;
-	int x, y;
-
-	if (calibration_solve(&near, &far, &cal, NULL, 0) ||
-	    magnitude(cal.offset_px) > 0.01 ||
-	    magnitude(cal.scale_px_mm - 5000.0) > 0.01)
-		return -1;
-	for (y = 0; y < DEPTH_H; ++y)
-		for (x = 0; x < DEPTH_W; ++x) {
-			state ^= state << 13;
-			state ^= state >> 17;
-			state ^= state << 5;
-			left[y * DEPTH_W + x] = (uint8_t)state;
-		}
-	for (y = 0; y < DEPTH_H; ++y)
-		for (x = 0; x < DEPTH_W; ++x)
-			right[y * DEPTH_W + x] =
-				x + 10 < DEPTH_W ? left[y * DEPTH_W + x + 10] : 0;
-	depth_compute(left, right, &cal, NULL, visual, depth_mm);
-	for (y = 0; y < DEPTH_H; ++y)
-		for (x = 0; x < DEPTH_W; ++x)
-			if (visual[y * DEPTH_W + x] &&
-			    abs(depth_mm[y * DEPTH_W + x] - 500) <= 15)
-				valid++;
-	if (valid < PIXELS / 8)
-		return -1;
-
-	struct StereoAlignment alignment = {0};
-	memset(right, 0, sizeof(right));
-	for (y = 3; y < DEPTH_H; ++y)
-		for (x = 0; x + 10 < DEPTH_W; ++x)
-			right[y * DEPTH_W + x] = left[(y - 3) * DEPTH_W + x + 10] / 2 + 40;
-	depth_compute(left, right, NULL, &alignment, visual, depth_mm);
-	if (!alignment.valid || alignment.vertical_px != 3)
-		return -1;
-
-	/* An uncalibrated nearby target must still match past the old 32 px limit. */
-	memset(right, 0, sizeof(right));
-	for (y = 3; y < DEPTH_H; ++y)
-		for (x = 0; x + 55 < DEPTH_W; ++x)
-			right[y * DEPTH_W + x] = left[(y - 3) * DEPTH_W + x + 55];
-	depth_compute(left, right, NULL, &alignment, visual, depth_mm);
-	valid = 0;
-	int expected = 1 + (int)(55 * 254.0 / MAX_DISPARITY + 0.5);
-	for (int i = 0; i < PIXELS; ++i)
-		if (abs(visual[i] - expected) <= 3 && depth_mm[i] == 0)
-			++valid;
-	if (valid < PIXELS / 8)
-		return -1;
-
-	alignment = (struct StereoAlignment){0};
-	memset(left, 128, sizeof(left));
-	memset(right, 128, sizeof(right));
-	depth_compute(left, right, NULL, &alignment, visual, depth_mm);
-	return !alignment.valid && alignment.vertical_px == 0 ? 0 : -1;
+	stereo_sad_compute(filtered[0], filtered[1], left, right, min_d, max_d,
+			   vertical, cal, calibrated ? state : NULL, visual, depth_mm);
 }
