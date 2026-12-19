@@ -2,16 +2,33 @@
 
 Buildroot-based Linux image for the Rootkit Labs hardware.
 
+From the repository root, initialize Buildroot and build the board you want.
+
 ```sh
 git submodule update --init
-cd buildroot
-make BR2_EXTERNAL=$PWD/../ 4reel_defconfig # or whatever you want to build for
-make
+make 4reel       # build/4reel/
+make rk-sentinel # build/rk-sentinel/
+```
+
+Run `make` to list the boards in `configs/`. Each board keeps its own
+`.config`, toolchain, packages, and images in `build/<board>/`. The boards
+share downloaded sources in `buildroot/dl/`.
+
+`make <board>` reuses the existing configuration unless
+`configs/<board>_defconfig` is newer.
+
+To load a defconfig without building, or reset a board to its defaults, run
+`make <board>_defconfig`. You can then run Buildroot targets in that directory.
+
+```sh
+make 4reel_defconfig
+make -C build/4reel menuconfig
+make -C build/4reel
 ```
 
 ## OTA Update
 
-There are two images written to `buildroot/output/images/`
+The two images are written to `build/<board>/images/`.
 1. `norflash.img` contains SPL and u-boot. It is flashed to NOR flash (and packaged inside `sdcard.img`).
 2. `sdcard.img` container `norflash.img` at the begining, the kernel, dtb, and rootfs. It is flashed to the SD card initially and also used for OTA updates.
 
