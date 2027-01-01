@@ -8,10 +8,10 @@
 #include <unistd.h>
 
 #define SETTINGS_DIR "/config"
-#define DETECTION_FILE SETTINGS_DIR "/vision.json"
+#define VISION_FILE SETTINGS_DIR "/vision.json"
 #define CALIBRATION_FILE SETTINGS_DIR "/4reel-web.calibration"
 
-/* Keep the original 4REELCAL3 pixel units on NOR, including on recalibration. */
+/* Calibration coordinates on NOR are in 160 × 100 pixel units. */
 #define CAL_W 160
 #define CAL_H 100
 #define CAL_SCALE ((double)DEPTH_W / CAL_W)
@@ -22,18 +22,6 @@ static int settings_mounted(void)
     struct stat settings, root;
     return stat(SETTINGS_DIR, &settings) == 0 && stat("/", &root) == 0 &&
            settings.st_dev != root.st_dev;
-}
-
-static int load_detection_enabled(void)
-{
-    FILE *input = fopen(DETECTION_FILE, "r");
-    if (!input)
-        return 0;
-    /* The device writes the enable flag first, including in existing settings. */
-    char value[6] = "";
-    int parsed = fscanf(input, " { \"enabled\" : %5[a-z]", value);
-    fclose(input);
-    return parsed == 1 && !strcmp(value, "true");
 }
 
 /* Write beside the original so a failed update never replaces valid settings. */
@@ -52,10 +40,12 @@ static int save_file(const char *path, const char *temporary, const char *data)
     return 0;
 }
 
-int save_detection_enabled(int enabled)
+int save_vision_settings(int detection, int slam)
 {
-    return save_file(DETECTION_FILE, DETECTION_FILE ".new",
-                     enabled ? "{\"enabled\":true}\n" : "{\"enabled\":false}\n");
+    char data[48];
+    snprintf(data, sizeof(data), "{\"enabled\":%s,\"slam\":%s}\n",
+             detection ? "true" : "false", slam ? "true" : "false");
+    return save_file(VISION_FILE, VISION_FILE ".new", data);
 }
 
 int save_calibration(const struct Calibration *cal)
@@ -76,13 +66,11 @@ static void load_calibration(struct Vision *state)
         return;
     struct Calibration calibration = {0};
     int width = 0, height = 0, valid = 0, swapped = 0;
-    /* v3 coordinates include horizontal correction; reject mirrored v2 data. */
     if (fscanf(input, "4REELCAL3 %d %d %d %lf %lf %lf %d",
                &width, &height, &valid,
                &calibration.offset_px, &calibration.scale_px_mm,
                &calibration.vertical_px, &swapped) == 7 &&
         width == CAL_W && height == CAL_H &&
-        /* Calibration from the old unchecked order needs new snapshots. */
         (valid == 0 || valid == 1) && swapped == 1 &&
         isfinite(calibration.offset_px) &&
         isfinite(calibration.scale_px_mm) &&
@@ -100,5 +88,15 @@ static void load_calibration(struct Vision *state)
 void settings_load(struct Vision *state)
 {
     load_calibration(state);
-    state->detection_enabled = load_detection_enabled();
+    FILE *input = fopen(VISION_FILE, "r");
+    if (!input)
+        return;
+    char detection[6], slam[6];
+    int n = fscanf(input, " { \"enabled\" : %5[a-z] , \"slam\" : %5[a-z]", detection, slam);
+    fclose(input);
+    if (n != 2)
+        return;
+    state->detection_enabled = !strcmp(detection, "true");
+    if (!strcmp(slam, "true") && state->calibration.valid)
+        state->slam.state = VISION_SLAM_INITIALIZING;
 }

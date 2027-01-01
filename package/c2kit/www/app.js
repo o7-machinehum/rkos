@@ -127,11 +127,7 @@ function renderSelection() {
   byId("device-status").dataset.online = String(device.online);
   const queued = device.firmwareState === "queued";
   byId("firmware-state").textContent = device.firmwareDetail || (queued ? "Waiting for the device to check in." : "");
-  const zipSupported = specs.firmware_upload === true;
   const firmwareForm = byId("firmware-form");
-  firmwareForm.hidden = !zipSupported;
-  byId("firmware-help").hidden = zipSupported;
-  byId("firmware-help").textContent = "Update the device over USB to enable Cloud ZIP uploads.";
   byId("queue-firmware").disabled = firmwareForm.dataset.uploading === "true" || queued;
 }
 

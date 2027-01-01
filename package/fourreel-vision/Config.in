@@ -3,6 +3,8 @@ config BR2_PACKAGE_FOURREEL_VISION
 	depends on BR2_arm && BR2_ARM_EABIHF
 	depends on BR2_TOOLCHAIN_HAS_THREADS && BR2_USE_MMU
 	select BR2_PACKAGE_FOURREEL_YOLO
+	select BR2_PACKAGE_ROCKCHIP_RVE
 	help
-	  Stereo camera capture, depth, calibration, exposure control and
-	  YOLO worker management. Exposes a local Unix socket for clients.
+	  Stereo camera capture, depth, calibration, exposure control,
+	  RVE-assisted stereo SLAM, and YOLO worker management.
+	  Exposes a local Unix socket for clients.

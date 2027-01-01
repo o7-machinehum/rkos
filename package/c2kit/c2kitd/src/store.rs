@@ -211,22 +211,15 @@ impl Store {
         id: i64,
         command: String,
     ) -> AppResult<oneshot::Receiver<JobResult>> {
-        let device = self
+        let key_hash: String = self
             .db
             .query_row(
-                "SELECT key_hash, json_type(specs, '$.diagnostic_poll') IS 'true'
-                 FROM devices WHERE username = ?1 AND id = ?2",
+                "SELECT key_hash FROM devices WHERE username = ?1 AND id = ?2",
                 params![username, id],
-                |row| Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?)),
+                |row| row.get(0),
             )
-            .optional()?;
-        let (key_hash, supported) = device.ok_or(DEVICE_NOT_FOUND)?;
-        if !supported {
-            return Err(AppError::Rejected(
-                StatusCode::CONFLICT,
-                "Update the device firmware to use the remote shell.",
-            ));
-        }
+            .optional()?
+            .ok_or(DEVICE_NOT_FOUND)?;
         let unavailable =
             || AppError::Rejected(StatusCode::CONFLICT, "The device is offline or busy.");
         let slot = self

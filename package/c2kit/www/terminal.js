@@ -13,13 +13,8 @@ export function createTerminal(request, notify) {
     device = next;
     if (changed) clearDiagnosticInput();
     if (!device) return;
-    const wasHidden = byId("diagnostic-terminal").hidden;
-    const supported = device.specs.diagnostic_poll === true;
-    byId("diagnostic-terminal").hidden = !supported;
     input.disabled = !device.online;
-    byId("diagnostic-status").textContent = !supported ? "Update the device firmware to use the remote shell."
-      : !device.online ? "The device is offline." : "";
-    if (supported && (changed || wasHidden)) render();
+    if (changed) render();
   }
 
   function render() {
@@ -94,7 +89,7 @@ export function createTerminal(request, notify) {
 
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
-    if (!device?.online || device.specs.diagnostic_poll !== true) return;
+    if (!device?.online) return;
     const transcript = transcriptFor(device.id);
     if (transcript.request) {
       notify("A command is already running.", true);

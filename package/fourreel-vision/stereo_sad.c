@@ -115,7 +115,7 @@ static void aggregate_path(int block, int step, int length)
     /* Index by signed disparity. An empty block restarts the path with zero
      * cost. Otherwise shifts outside the preceding block are unavailable. */
     uint16_t rows[2][2 * MAX_DISPARITY + 3] = {0};
-    unsigned previous_min = 0;
+    uint16_t previous_min = 0;
     for (int i = 0; i < length; ++i, block += step) {
         struct Costs *c = &block_grid[block];
         const uint16_t *previous = rows[i % 2] + MAX_DISPARITY + 1;
@@ -125,19 +125,22 @@ static void aggregate_path(int block, int step, int length)
             previous_min = 0;
             continue;
         }
-        memset(next, 0xff, sizeof(rows[0]));
+        /* The largest path value is 16*255 + LARGE_JUMP. Leave room
+         * for SMALL_JUMP when adding to an unavailable neighbour. */
+        memset(next, 0x7f, sizeof(rows[0]));
         uint16_t *current = next + MAX_DISPARITY + 1;
-        unsigned current_min = UINT16_MAX;
-        for (int d = c->first; d <= c->last; ++d) {
-            unsigned cost = previous_min + LARGE_JUMP;
-            if (previous[d] < cost)
-                cost = previous[d];
-            if (previous[d - 1] + (unsigned)SMALL_JUMP < cost)
-                cost = previous[d - 1] + SMALL_JUMP;
-            if (previous[d + 1] + (unsigned)SMALL_JUMP < cost)
-                cost = previous[d + 1] + SMALL_JUMP;
-            cost = cost - previous_min + c->raw[d - c->first];
-            c->path[d - c->first] += cost;
+        uint16_t current_min = UINT16_MAX;
+        uint16_t limit = previous_min + LARGE_JUMP;
+        const int first = c->first, n = c->last - first + 1;
+        for (int k = 0; k < n; ++k) {
+            int d = first + k;
+            uint16_t a = previous[d - 1], b = previous[d + 1];
+            uint16_t near = (a < b ? a : b) + SMALL_JUMP;
+            uint16_t cost = previous[d] < near ? previous[d] : near;
+            if (cost > limit)
+                cost = limit;
+            cost = cost - previous_min + c->raw[k];
+            c->path[k] += cost;
             current[d] = cost;
             if (cost < current_min)
                 current_min = cost;

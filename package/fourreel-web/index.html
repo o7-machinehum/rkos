@@ -4,6 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>4reel stereo camera</title>
+  <link rel="icon" href="data:,">
   <style>
     /* Matches the c2kit dashboard: light page, dark buttons, thin rules, underlined tabs. */
     :root {
@@ -38,11 +39,21 @@
     button { min-height: 2.5rem; padding: .4rem .8rem; font-weight: 600; color: #fff; background: var(--accent); border: 1px solid var(--accent); border-radius: 2px; cursor: pointer; }
     button:hover:enabled { filter: brightness(.92); }
     button:disabled { opacity: .65; cursor: wait; }
+    #panel-calibration[inert] { opacity: .6; }
+    #record { font-size: .875rem; }
+    #record[aria-pressed=true] { background: var(--error); border-color: var(--error); }
+    #panel-replay > .row { align-items: center; margin-block: 1rem; }
+    #panel-replay #slam-view > .row { display: none; }
+    #panel-replay #slam-view { padding-top: 0; }
+    #panel-replay .map-layout { grid-template-columns: minmax(0, 1fr) minmax(0, 3fr) 14rem; gap: 1rem; }
+    #replay-images { display: grid; align-content: start; }
+    #replay-images figcaption { font-size: .8rem; }
+    #replay-result { font-variant-numeric: tabular-nums; }
     .link-button { min-height: auto; padding: 0; font-weight: 400; color: var(--accent); background: none; border: none; text-decoration: underline; text-underline-offset: .2em; }
     select, input[type=number] { min-height: 2.5rem; padding: .4rem .6rem; color: var(--text); background: #fff; border: 1px solid var(--line); border-radius: 2px; font-weight: 400; }
     input[type=number] { width: 7rem; }
     input[type=checkbox] { width: 1.05rem; height: 1.05rem; margin: 0; accent-color: var(--accent); }
-    .check { display: flex !important; align-items: center; gap: .5rem !important; min-height: 2.5rem; font-weight: 400 !important; }
+    .check:not([hidden]) { display: flex !important; align-items: center; gap: .5rem !important; min-height: 2.5rem; font-weight: 400 !important; }
 
     .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; }
     figure { margin: 0; min-width: 0; }
@@ -78,6 +89,12 @@
     #status, #diag-summary { color: var(--muted); }
     .metric { display: inline-block; margin-right: 1rem; font-size: .875rem; }
 
+    .map-layout { display: grid; grid-template-columns: minmax(0, 1fr) 15rem; gap: 1.5rem; margin-top: 1rem; }
+    #slam-map { display: block; width: 100%; border: 1px solid var(--line); cursor: grab; touch-action: none; }
+    #slam-position { display: block; white-space: pre; font: 600 1.1rem/1.5 ui-monospace, monospace; }
+    #slam-stats { display: grid; grid-template-columns: 1fr auto; gap: .25rem; font-size: .9rem; }
+    #slam-stats dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
+    .map-layout p + h2 { margin-top: 1.1rem; }
     .diag-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr)); gap: .55rem; margin: .7rem 0; }
     .diag-card { padding: .55rem .7rem; background: var(--sidebar); border: 1px solid var(--line); border-radius: 2px; }
     .diag-card small { display: block; }
@@ -89,8 +106,12 @@
     .diag-time { text-align: right; font: .875rem/1.4 ui-monospace, monospace; }
     ol { padding-left: 1.4rem; }
     li { margin-bottom: .3rem; }
+    @media (max-width: 900px) {
+      #panel-replay .map-layout { grid-template-columns: minmax(0, 1fr); }
+      #replay-images { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .25rem; }
+    }
     @media (max-width: 700px) {
-      .grid { grid-template-columns: 1fr; }
+      .grid, .map-layout { grid-template-columns: 1fr; }
       .diag-row { grid-template-columns: 6rem minmax(3rem, 1fr) 7.5rem; gap: .4rem; }
     }
   </style>
@@ -104,12 +125,15 @@
     <div id="error" role="alert" hidden></div>
     <nav class="tabs" role="tablist" aria-label="Camera tools">
       <button id="tab-view" role="tab" aria-selected="true" aria-controls="panel-view" data-tab="view">Computer vision</button>
+      <button id="tab-slam" role="tab" aria-selected="false" aria-controls="panel-slam" tabindex="-1" data-tab="slam">SLAM</button>
+      <button id="tab-replay" role="tab" aria-selected="false" aria-controls="panel-replay" tabindex="-1" data-tab="replay">Replay</button>
       <button id="tab-profiling" role="tab" aria-selected="false" aria-controls="panel-profiling" tabindex="-1" data-tab="profiling">Profiling</button>
       <button id="tab-calibration" role="tab" aria-selected="false" aria-controls="panel-calibration" tabindex="-1" data-tab="calibration">Calibration</button>
       <button id="tab-focus" role="tab" aria-selected="false" aria-controls="panel-focus" tabindex="-1" data-tab="focus">Focus</button>
     </nav>
     <div class="panel row">
       <button id="capture" type="button" aria-pressed="false">Start depth capture</button>
+      <button id="record" type="button" aria-pressed="false" title="Save both cameras to the SD card" hidden>Record stereo</button>
       <label id="preview-contrast" class="check"><input id="display-contrast" type="checkbox" checked> Auto contrast</label>
       <span id="capture-mode">Depth mode · 224 × 140</span>
       <span class="metric">Frames: <span id="frames">—</span></span>
@@ -119,8 +143,8 @@
     <section class="panel" aria-labelledby="live-title">
       <h2 id="live-title">Live images</h2>
       <div class="grid">
-        <figure><div class="photo"><canvas id="live-left" role="img" aria-label="Live left camera" hidden></canvas><span id="empty-left" class="empty">Start capture to view the left camera</span></div><figcaption>Left camera</figcaption></figure>
-        <figure><div class="photo"><canvas id="live-right" role="img" aria-label="Live right camera" hidden></canvas><span id="empty-right" class="empty">Start capture to view the right camera</span></div><figcaption>Right camera</figcaption></figure>
+        <figure><div class="photo"><canvas id="live-left" role="img" aria-label="Left camera" hidden></canvas><span id="empty-left" class="empty">Start capture to view the left camera</span></div><figcaption>Left camera</figcaption></figure>
+        <figure><div class="photo"><canvas id="live-right" role="img" aria-label="Right camera" hidden></canvas><span id="empty-right" class="empty">Start capture to view the right camera</span></div><figcaption>Right camera</figcaption></figure>
       </div>
     </section>
     <section class="panel" aria-labelledby="depth-title">
@@ -157,12 +181,80 @@
         </div>
       </div>
     </section>
+    <section class="panel" aria-labelledby="slam-title">
+      <h2 id="slam-title">Stereo SLAM</h2>
+      <div class="grid">
+        <figure>
+          <div class="photo">
+            <canvas id="slam-preview" width="800" height="500" role="img" aria-label="Stereo landmark map and camera path" hidden></canvas>
+            <span id="slam-empty" class="empty">Mapping is off</span>
+          </div>
+          <figcaption>3D landmarks and camera path · <button class="link-button" id="slam-open" type="button">Explore map</button></figcaption>
+        </figure>
+        <div>
+          <label><input id="slam-enabled" type="checkbox"> Run stereo SLAM</label>
+          <p id="slam-summary" role="status"></p>
+          <p class="muted" id="slam-counts"></p>
+          <p class="muted">Point at a textured, stationary scene. Move slowly once tracking starts. The orange marker shows the camera.</p>
+        </div>
+      </div>
+    </section>
     <section class="panel" aria-labelledby="acc-title">
       <h2 id="acc-title">Accelerometer</h2>
       <p id="accel" aria-live="polite">Waiting for sensor data…</p>
       <p class="muted">Values are sensor-axis acceleration in m/s², not world coordinates.</p>
     </section>
     </div>
+    <section id="panel-slam" role="tabpanel" aria-labelledby="tab-slam" hidden>
+      <div class="panel" id="slam-view">
+        <div class="row">
+          <label class="check"><input id="slam-toggle" type="checkbox"> Run stereo SLAM</label>
+          <button id="slam-reset" class="link-button" type="button" hidden>Clear map</button>
+          <a href="/api/slam/map" id="slam-download" download="4reel-map.json" hidden>Download map</a>
+        </div>
+        <p id="slam-status" role="status">Waiting for camera…</p>
+        <div class="map-layout">
+          <div id="replay-images" hidden>
+            <figure><div class="photo" id="replay-left"></div><figcaption>Left</figcaption></figure>
+            <figure><div class="photo" id="replay-right"></div><figcaption>Right</figcaption></figure>
+            <figure><div class="photo" id="replay-depth"></div><figcaption>Depth</figcaption></figure>
+          </div>
+          <figure>
+            <canvas id="slam-map" width="1000" height="620" role="img" aria-label="3D surfaces, stereo landmarks, keyframes and current camera pose"></canvas>
+            <figcaption class="row">
+              <button id="slam-fit" type="button" class="link-button">Fit 3D view</button>
+              <button id="slam-top" type="button" class="link-button">Top view</button>
+              <span>Drag to rotate · Scroll to zoom · 1 m grid</span>
+            </figcaption>
+          </figure>
+          <div>
+            <h2>Camera position</h2>
+            <output id="slam-position">—</output>
+            <p class="muted">Metres from this map’s origin<br>X right · Y down · Z forward</p>
+            <h2>Tracking</h2>
+            <dl id="slam-stats">
+              <dt>Inliers</dt><dd id="slam-inliers">—</dd>
+              <dt>Stereo inliers</dt><dd id="slam-stereo">—</dd>
+              <dt>Reprojection error</dt><dd id="slam-error">—</dd>
+              <dt>Processing</dt><dd id="slam-time">—</dd>
+              <dt>Keyframes</dt><dd id="slam-keys">0</dd>
+              <dt>Landmarks</dt><dd id="slam-points">0</dd>
+              <dt>Loop closures</dt><dd id="slam-loops">0</dd>
+              <dt>Relocalizations</dt><dd id="slam-recoveries">0</dd>
+            </dl>
+            <p class="muted">Orange shows the camera and its direction. Blue dots mark stereo landmarks. Lighter dots show measured surfaces. The dark line connects retained keyframes.</p>
+            <p class="muted">Distances are approximate. After 3 seconds without a match, a steady view with enough detail can replace the map and set a new origin.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+    <section id="panel-replay" role="tabpanel" aria-labelledby="tab-replay" hidden>
+      <div class="row">
+        <button type="button" id="replay-start" disabled>Replay latest take</button>
+        <output id="replay-result"></output>
+        <p class="muted" id="replay-note">Record a stereo take to run it through depth and SLAM on the camera.</p>
+      </div>
+    </section>
     <div id="panel-profiling" role="tabpanel" aria-labelledby="tab-profiling" hidden>
     <section class="panel" aria-labelledby="diag-title">
       <h2 id="diag-title">Performance diagnostics</h2>
@@ -180,6 +272,7 @@
       <div class="diag-bars" aria-label="Processing-stage timing">
         <div class="diag-row"><span>Unpack / downsample</span><span class="diag-track"><span id="diag-unpack-bar" class="diag-fill"></span></span><span id="diag-unpack" class="diag-time">—</span></div>
         <div class="diag-row"><span>Depth match</span><span class="diag-track"><span id="diag-depth-bar" class="diag-fill"></span></span><span id="diag-depth" class="diag-time">—</span></div>
+        <div class="diag-row"><span>SLAM</span><span class="diag-track"><span id="diag-slam-bar" class="diag-fill"></span></span><span id="diag-slam" class="diag-time">—</span></div>
         <div class="diag-row"><span>Auto exposure</span><span class="diag-track"><span id="diag-ae-bar" class="diag-fill"></span></span><span id="diag-ae" class="diag-time">—</span></div>
         <div class="diag-row"><span>HTTP image</span><span class="diag-track"><span id="diag-http-image-bar" class="diag-fill"></span></span><span id="diag-http-image" class="diag-time">—</span></div>
         <div class="diag-row"><span>HTTP status</span><span class="diag-track"><span id="diag-http-status-bar" class="diag-fill"></span></span><span id="diag-http-status" class="diag-time">—</span></div>
@@ -268,6 +361,13 @@
 
     function selectTab(name) {
       activeTab = name;
+      history.replaceState(null, '', name === 'view' ? location.pathname : '#' + name);
+      $(name === 'replay' ? 'panel-replay' : 'panel-slam').append($('slam-view'));
+      liveViews.forEach(({canvas, empty}, i) => {
+        const slot = name === 'replay' ? $('replay-' + liveSides[i]) : empty.parentElement;
+        slot.prepend(canvas);
+      });
+      renderReplay(state);
       $('preview-contrast').hidden = name !== 'view';
       for (const button of document.querySelectorAll('[role=tab]')) {
         const selected = button.dataset.tab === name;
@@ -277,6 +377,7 @@
       }
       shownFrame = focusShownFrame = -1;
       if (name === 'view') refreshDetections();
+      renderSlam();
     }
     const tabs = [...document.querySelectorAll('[role=tab]')];
     for (const [index, button] of tabs.entries()) {
@@ -418,6 +519,7 @@
           unpackLeft === null || unpackRight === null ? null :
             `${unpackTotal.toFixed(1)} ms total (L ${unpackLeft.toFixed(1)} · R ${unpackRight.toFixed(1)})`],
         ['depth', 'Depth matching', diagnosticNumber(diagnostics, 'depth_ms'), null],
+        ['slam', 'SLAM', state.slam?.processing_ms ?? null, null],
         ['ae', 'Auto exposure', diagnosticNumber(diagnostics, 'ae_ms'), null],
         ['http-image', 'HTTP image request', httpImage, httpImage === null ? null : `${httpImage.toFixed(1)} ms/request`],
         ['http-status', 'HTTP status request', httpStatus, httpStatus === null ? null : `${httpStatus.toFixed(1)} ms/request`]
@@ -555,13 +657,14 @@
     }
 
     function previewVisible() {
-      return activeTab === 'view' && state.capture && state.mode !== 'focus' && !document.hidden;
+      return (activeTab === 'view' || (activeTab === 'replay' && state.replay)) &&
+        state.capture && state.mode !== 'focus' && !document.hidden;
     }
 
     async function pollPreview() {
       const start = performance.now();
       try {
-        if (!previewVisible()) return;
+        if (!previewVisible() || (state.replay?.finished && shownFrame === state.frame)) return;
         const response = await checked(await fetch('/api/preview', {
           cache: 'no-store', signal: AbortSignal.timeout(500)
         }));
@@ -616,7 +719,7 @@
     }
 
     async function refreshDetections() {
-      if (!state.detection_enabled || !previewVisible() || state.detection_failed || detectionRequest) return;
+      if (activeTab !== 'view' || state.replay || !state.detection_enabled || !previewVisible() || state.detection_failed || detectionRequest) return;
       detectionRequest = true;
       try {
         const response = await checked(await fetch('/api/detections', {
@@ -701,25 +804,262 @@
         : 'Calibrate to show approximate distances. Black = unreliable.';
     }
 
+    const mapCanvas = $('slam-map');
+    const mapContext = mapCanvas.getContext('2d');
+    let mapData = null, mapLoading = false, nextMap = 0, newOriginUntil = 0;
+    let yaw = -0.4, tilt = 0.65, zoom = 1, panX = 0, panY = 0;
+
+    // Orthographic display only. All poses and world points come from vision.
+    function drawMap() {
+      const ctx = mapContext, w = mapCanvas.width, h = mapCanvas.height;
+      const path = mapData?.keyframes_m || [];
+      const points = mapData?.landmarks_m || [];
+      const c = Math.cos(yaw), s = Math.sin(yaw);
+      const up = Math.sin(tilt), down = Math.cos(tilt);
+      const horizontal = p => p[0]*c - p[2]*s;
+      const vertical = p => p[1]*down - (p[2]*c + p[0]*s)*up;
+      // Fit the projected cloud, including the origin, in both views.
+      let left = 0, right = 0, top = 0, bottom = 0;
+      for (const p of mapData?.xyz || []) {
+        const x = horizontal(p), y = vertical(p);
+        left = Math.min(left, x);
+        right = Math.max(right, x);
+        top = Math.min(top, y);
+        bottom = Math.max(bottom, y);
+      }
+      const scale = mapData ? zoom * 0.8 * Math.min(w/Math.max(1, right-left), h/Math.max(1, bottom-top)) : h/6;
+      const ox = w/2 + panX - scale*(left+right)/2, oy = h/2 + panY - scale*(top+bottom)/2;
+      function project(p) {
+        return [ox + scale*horizontal(p), oy + scale*vertical(p)];
+      }
+      function line(a, b) {
+        ctx.beginPath();
+        ctx.moveTo(...project(a));
+        ctx.lineTo(...project(b));
+        ctx.stroke();
+      }
+      ctx.fillStyle = '#f7f8f6';
+      ctx.fillRect(0, 0, w, h);
+      ctx.lineWidth = 1;
+      const span = Math.min(100, Math.ceil(2*w/scale + (mapData?.extent || 0)));
+      for (let i = -span; i <= span; i++) {
+        ctx.strokeStyle = i === 0 ? '#adbab8' : '#dce3e1';
+        line([i,0,-span], [i,0,span]);
+        line([-span,0,i], [span,0,i]);
+      }
+      ctx.fillStyle = '#14779380';
+      for (const point of mapData?.surface_m || []) {
+        const [a,b] = project(point);
+        ctx.fillRect(a-1.5, b-1.5, 3, 3);
+      }
+      ctx.fillStyle = '#006486';
+      for (const point of points) {
+        const [a,b] = project(point);
+        ctx.fillRect(a-2, b-2, 4, 4);
+      }
+      // Keep the path legible where it crosses a dense patch of landmarks.
+      ctx.beginPath();
+      for (const p of path) ctx.lineTo(...project(p));
+      ctx.lineJoin = 'round';
+      ctx.lineWidth = 8;
+      ctx.strokeStyle = '#fff';
+      ctx.stroke();
+      ctx.lineWidth = 3;
+      ctx.fillStyle = ctx.strokeStyle = '#22323b';
+      ctx.stroke();
+      for (const p of path) {
+        const [a,b] = project(p);
+        ctx.fillRect(a-3,b-3,6,6);
+      }
+      const pose = state.slam;
+      if (pose?.position_m) {
+        const [i,j,k,r] = pose.orientation_xyzw;
+        const forward = [2*(i*k+r*j), 2*(j*k-r*i), 1-2*(i*i+j*j)];
+        const p = pose.position_m;
+        const right = [1-2*(j*j+k*k), 2*(i*j+r*k), 2*(i*k-r*j)];
+        const tip = side => p.map((v, n) => v + (forward[n]*52 + side*right[n]*26)/scale);
+        ctx.beginPath();
+        ctx.moveTo(...project(p));
+        ctx.lineTo(...project(tip(-1)));
+        ctx.lineTo(...project(tip(1)));
+        ctx.closePath();
+        ctx.lineWidth = 4;
+        ctx.strokeStyle = '#fff';
+        ctx.stroke();
+        ctx.fillStyle = '#cd4c1e';
+        ctx.fill();
+        ctx.beginPath();
+        ctx.arc(...project(p), 10, 0, 2*Math.PI);
+        ctx.stroke();
+        ctx.fill();
+      }
+      if (activeTab === 'view') {
+        const preview = $('slam-preview');
+        preview.getContext('2d').drawImage(mapCanvas, 0, 0, preview.width, preview.height);
+      }
+    }
+
+    mapCanvas.addEventListener('pointerdown', e => mapCanvas.setPointerCapture(e.pointerId));
+    mapCanvas.addEventListener('pointermove', e => {
+      if (!mapCanvas.hasPointerCapture(e.pointerId)) return;
+      yaw += e.movementX / 120;
+      tilt = Math.max(-Math.PI/2, Math.min(Math.PI/2, tilt + e.movementY / 120));
+      drawMap();
+    });
+    mapCanvas.addEventListener('wheel', e => {
+      e.preventDefault();
+      const next = Math.min(12, Math.max(0.2, zoom * Math.exp(-e.deltaY / 600)));
+      const x = mapCanvas.width * (e.offsetX / mapCanvas.clientWidth - 0.5);
+      const y = mapCanvas.height * (e.offsetY / mapCanvas.clientHeight - 0.5);
+      panX = x + (panX-x)*next/zoom;
+      panY = y + (panY-y)*next/zoom;
+      zoom = next;
+      drawMap();
+    }, { passive: false });
+    function fitMap(top) {
+      yaw = top ? 0 : -0.4;
+      tilt = top ? Math.PI/2 : 0.65;
+      panX = panY = 0;
+      zoom = 1;
+      drawMap();
+    }
+    $('slam-fit').onclick = () => fitMap(false);
+    $('slam-top').onclick = () => fitMap(true);
+    $('slam-open').onclick = () => {
+      selectTab('slam');
+      $('tab-slam').focus();
+    };
+    for (const control of [$('slam-enabled'), $('slam-toggle')]) {
+      control.onchange = () => action(control, () => post('/api/slam', { enabled: +control.checked }),
+        message => { control.checked = Boolean(state.slam?.enabled); showError(message); });
+    }
+    $('slam-reset').onclick = e => {
+      if (confirm('Clear all mapped landmarks and start from a new origin?'))
+        action(e.currentTarget, () => post('/api/slam/reset', {}));
+    };
+
+    async function loadMap() {
+      // Little-endian header followed by XYZ triples in metres.
+      const response = await checked(await fetch('/api/slam/map.bin', { signal: AbortSignal.timeout(2500) }));
+      const data = await response.arrayBuffer();
+      const [revision, frames, points, surface, map_id] = new Uint32Array(data, 0, 5);
+      const count = frames + points + surface;
+      if (data.byteLength !== 20 + 12*count) throw Error('Incomplete map');
+      const xyz = Array.from({length: count}, (_, i) => new Float32Array(data, 20+12*i, 3));
+      let extent = 0;
+      for (const p of xyz) extent = Math.max(extent, Math.abs(p[0]), Math.abs(p[2]));
+      return {map_id, revision, xyz, extent, keyframes_m: xyz.slice(0, frames),
+        landmarks_m: xyz.slice(frames, frames+points), surface_m: xyz.slice(frames+points)};
+    }
+
+    async function renderSlam() {
+      const m = state.slam;
+      if (!m || !['view', 'slam', 'replay'].includes(activeTab)) return;
+      for (const control of [$('slam-enabled'), $('slam-toggle')])
+        if (!control.disabled || state.replay) control.checked = m.enabled;
+      $('slam-reset').hidden = !m.keyframes || Boolean(state.replay);
+      $('slam-download').hidden = !m.keyframes;
+      const message = {
+        off: !state.calibrated ? 'Stereo calibration required.' : m.keyframes ? 'Mapping off · Map retained' : 'Mapping is off',
+        disconnected: 'Camera disconnected · Waiting to reconnect.',
+        paused: 'Paused · Start depth capture to resume.',
+        initializing: state.replay ? 'Finding landmarks' : 'Finding landmarks · Aim at a textured scene.',
+        tracking: m.stereo_inliers < 6 ? 'Tracking · Weak depth' : 'Tracking',
+        lost: state.replay ? 'Tracking lost · Searching this map' : 'Tracking lost · Return to a familiar view or hold still to start a new map.'
+      }[m.state];
+      const origin = performance.now() < newOriginUntil ? 'New origin · ' : '';
+      $('slam-status').textContent = $('slam-summary').textContent =
+        m.keyframes ? `Map ${m.map_id} · ${origin}${message}` : message;
+      $('slam-counts').textContent = m.keyframes ? `${m.landmarks} landmarks · ${m.keyframes} keyframes · ${m.loops} loops` : '';
+      $('slam-empty').textContent = m.enabled ? 'Waiting for landmarks' : 'Mapping is off';
+      $('slam-empty').hidden = Boolean(m.keyframes);
+      $('slam-preview').hidden = !m.keyframes;
+      $('slam-position').textContent = m.position_m?.map((v,i) => 'XYZ'[i] + '  ' + v.toFixed(3)).join('\n') || '—';
+      $('slam-inliers').textContent = m.inliers ?? '—';
+      $('slam-stereo').textContent = m.stereo_inliers ?? '—';
+      $('slam-error').textContent = m.error_px == null ? '—' : m.error_px.toFixed(2) + ' px';
+      $('slam-time').textContent = m.processing_ms == null ? '—' : m.processing_ms.toFixed(1) + ' ms';
+      $('slam-keys').textContent = m.keyframes;
+      $('slam-points').textContent = m.landmarks;
+      $('slam-loops').textContent = m.loops;
+      $('slam-recoveries').textContent = m.relocalizations;
+      if (!m.keyframes) mapData = null;
+      if (!mapData) drawMap();
+      if (document.hidden || !m.keyframes || (activeTab === 'replay' && !state.replay)) return;
+      if (!mapLoading && m.keyframes && m.state !== 'disconnected' &&
+          m.revision !== mapData?.revision && performance.now() >= nextMap) {
+        mapLoading = true;
+        try {
+          const map = await loadMap();
+          if (state.slam.keyframes && state.slam.map_id === map.map_id && state.slam.state !== 'disconnected')
+            mapData = map;
+        } catch (error) {
+          $('slam-status').textContent = 'Map unavailable · ' + error.message;
+        } finally {
+          mapLoading = false;
+          nextMap = performance.now() + 250;
+        }
+      }
+      drawMap();
+    }
+
+    function renderReplay(s) {
+      const r = s.replay;
+      $('replay-start').disabled = !s.take || !s.calibrated || s.recording || s.mode === 'focus';
+      $('replay-start').textContent = s.take ? `${r && !r.finished ? 'Restart' : 'Replay'} take ${s.take}` : 'Replay latest take';
+      $('replay-images').hidden = activeTab !== 'replay' || !r;
+      $('replay-note').hidden = Boolean(r);
+      $('slam-view').hidden = activeTab === 'replay' && !r;
+      $('replay-note').textContent = s.recording ? 'Stop recording to replay this take.' :
+        s.mode === 'focus' ? 'Exit focus mode to replay a take.' :
+        s.take && !s.calibrated ? 'Stereo calibration required.' :
+        s.take ? 'Replay pauses the live cameras and starts a fresh map. Return to live when finished.' :
+        'Use Record stereo to save a take on the SD card.';
+      $('replay-result').textContent = r ?
+        `${r.finished ? 'Finished' : 'Playing'} · ${r.tracked}/${s.frame} pairs tracked · Losses ${r.losses} · Maps ${r.maps} · ${(r.elapsed_ms/1000).toFixed(1)} s` : '';
+    }
+
     function renderStatus(next) {
+      if (Boolean(next.replay) !== Boolean(state.replay)) {
+        for (const id of ['detection-enabled', 'slam-enabled', 'slam-toggle', 'focus-capture'])
+          $(id).disabled = Boolean(next.replay);
+        $('panel-calibration').inert = Boolean(next.replay);
+        shownFrame = -1;
+      }
+      if (next.frame < state.frame) shownFrame = -1;
+      if (next.slam.map_id !== state.slam?.map_id) {
+        if (state.slam?.map_id) newOriginUntil = performance.now() + 6000;
+        mapData = null;
+        nextMap = panX = panY = 0;
+        zoom = 1;
+      }
+      if (next.frame < state.frame || state.slam?.state === 'disconnected') mapData = null;
       state = next;
-      $('status').textContent = next.capture ? '● Capturing' : '○ Capture stopped';
+      renderReplay(next);
+      renderSlam();
+      $('status').textContent = next.replay ? `SD replay · Take ${next.take}` : next.capture ? '● Capturing' : '○ Capture stopped';
       const focusing = next.mode === 'focus';
       const depthRunning = next.capture && !focusing;
       const focusRunning = next.capture && focusing;
       if (!$('detection-enabled').disabled) $('detection-enabled').checked = next.detection_enabled;
-      if (!next.detection_enabled) clearDetections('Object detection is off');
+      if (next.replay) clearDetections('Object detection is paused during replay');
+      else if (!next.detection_enabled) clearDetections('Object detection is off');
       else if (!depthRunning) clearDetections('Waiting for depth capture');
       else if (next.detection_failed) clearDetections('Inference failed. Retrying…');
-      $('capture').textContent = depthRunning ? 'Stop depth capture' : 'Start depth capture';
+      $('capture').textContent = next.replay ? 'Return to live' : depthRunning ? 'Stop depth capture' : 'Start depth capture';
       $('capture').setAttribute('aria-pressed', String(Boolean(depthRunning)));
-      $('capture-mode').textContent = focusing
+      $('record').hidden = !depthRunning || Boolean(next.replay);
+      $('live-title').textContent = next.replay ? 'Recorded images' : 'Live images';
+      $('pair-delta').parentElement.hidden = Boolean(next.replay);
+      $('record').setAttribute('aria-pressed', String(Boolean(next.recording)));
+      $('record').textContent = next.recording ? `Stop · ${next.recorded_frames} pairs` : 'Record stereo';
+      $('capture-mode').textContent = next.replay ? 'On-camera depth and SLAM' : focusing
         ? `Focus mode · ${next.focus_camera} · 1280 × 800 · depth paused`
         : 'Depth mode · 224 × 140';
       $('focus-capture').textContent = focusRunning ? 'Stop focus capture' : 'Start focus capture';
       $('focus-capture').setAttribute('aria-pressed', String(Boolean(focusRunning)));
       $('focus-download').hidden = !focusRunning || !next.frame;
-      for (const slot of ['near', 'far']) $(`snap-${slot}`).disabled = !depthRunning;
+      for (const slot of ['near', 'far']) $(`snap-${slot}`).disabled = !depthRunning || Boolean(next.replay);
       if (focusRunning && !$('focus-camera').disabled) $('focus-camera').value = next.focus_camera;
       if (!focusRunning) {
         focusShownFrame = -1;
@@ -787,6 +1127,11 @@
         await refreshStatus();
       } catch (error) {
         $('status').textContent = 'Disconnected';
+        if (state.slam) {
+          state.slam = {...state.slam, state: 'disconnected', position_m: null,
+            orientation_xyzw: null, inliers: null, stereo_inliers: null, processing_ms: null, error_px: null};
+          renderSlam();
+        }
         if (!actionError) showError(error.message);
       } finally {
         const interval = state.mode === 'focus' ? 500 : pollIntervalMs;
@@ -794,7 +1139,12 @@
       }
     }
 
+    $('record').onclick = event => action(event.currentTarget,
+      () => post('/api/record', { enabled: state.recording ? '0' : '1' }));
+    $('replay-start').onclick = event => action(event.currentTarget, () => post('/api/replay', { enabled: '1' }));
+
     $('capture').addEventListener('click', event => action(event.currentTarget, async () => {
+      if (state.replay) return post('/api/replay', { enabled: '0' });
       await post('/api/capture', { enabled: state.capture && state.mode !== 'focus' ? '0' : '1', mode: 'depth' });
     }));
 
@@ -926,6 +1276,8 @@
       }, message => showCalibration(`Calibration failed: ${message}\n${measurements}`, 'error'));
     });
 
+    const requested = tabs.find(button => '#' + button.dataset.tab === location.hash);
+    if (requested) selectTab(requested.dataset.tab);
     poll();
     pollPreview();
     setInterval(refreshDetections, 125);

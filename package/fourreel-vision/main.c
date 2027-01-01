@@ -1,5 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 #include "ipc.h"
+#include "rve.h"
 
 #include <errno.h>
 #include <signal.h>
@@ -34,7 +35,8 @@ static int capture_loop(struct Vision *state, struct pollfd fds[IPC_FDS + 2])
         /* poll ignores the closed camera (-1) in single-sensor focus mode. */
         for (int i = 0; i < 2; ++i)
             cameras[i] = (struct pollfd){.fd = state->cameras[i].fd, .events = POLLIN};
-        if (poll(fds, IPC_FDS + 2, 250) < 0) {
+        int timeout = state->replay.next_us ? replay_step(state) : 250;
+        if (poll(fds, IPC_FDS + 2, timeout) < 0) {
             if (errno == EINTR)
                 continue;
             perror("poll");
@@ -54,9 +56,12 @@ static void start_vision(struct Vision *state)
     state->auto_exposure = 1;
     images_init();
     settings_load(state);
+    state->take = latest_take();
+    slam_reset(&state->slam);
     accelerometer_start();
-    if (state->detection_enabled && capture_start(state) < 0)
-        fprintf(stderr, "Starting detection capture: %s\n", state->error);
+    if ((state->detection_enabled || state->slam.state != VISION_SLAM_OFF) &&
+        capture_start(state) < 0)
+        fprintf(stderr, "Starting stereo capture: %s\n", state->error);
 }
 
 int main(void)
@@ -73,7 +78,10 @@ int main(void)
     start_vision(&state);
 
     int result = capture_loop(&state, fds);
+    if (state.replay.file)
+        fclose(state.replay.file);
     capture_stop(&state);
+    rve_stop();
     accelerometer_stop();
     ipc_close(fds);
     return result;

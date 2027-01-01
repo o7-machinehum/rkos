@@ -11,6 +11,9 @@ pub struct Timings {
 
 impl Timings {
     pub fn record(&mut self, path: &str, elapsed: Duration) {
+        if path.starts_with("/api/slam") {
+            return;
+        }
         let metric = if path == "/api/status" {
             &mut self.status_ms
         } else {
@@ -23,7 +26,9 @@ impl Timings {
 }
 
 fn capture_backend(s: &VisionStatus) -> &'static str {
-    if s.focus != 0 {
+    if s.replay != 0 {
+        "recorded stereo pairs from SD"
+    } else if s.focus != 0 {
         "single camera, native RAW10"
     } else if s.word_raw != 0 {
         "stereo word RAW10, software downsampling"
@@ -59,6 +64,33 @@ fn diagnostics(s: &VisionStatus, timings: Timings) -> Value {
     })
 }
 
+pub fn slam(s: &VisionStatus) -> Value {
+    let m = &s.slam;
+    let enabled = m.state != VISION_SLAM_OFF;
+    let running = enabled && s.capture != 0 && s.focus == 0;
+    let state = match m.state {
+        _ if enabled && !running => "paused",
+        VISION_SLAM_INITIALIZING => "initializing",
+        VISION_SLAM_TRACKING => "tracking",
+        VISION_SLAM_LOST => "lost",
+        _ => "off",
+    };
+    let tracking = running && m.state == VISION_SLAM_TRACKING;
+    json!({
+        "frame": s.frame, "state": state, "enabled": enabled,
+        "timestamp_us": (running && m.timestamp_us != 0).then_some(m.timestamp_us),
+        "position_m": tracking.then_some(m.position_m),
+        "orientation_xyzw": tracking.then_some(m.orientation_xyzw),
+        "inliers": tracking.then_some(m.inliers),
+        "stereo_inliers": tracking.then_some(m.stereo_inliers),
+        "error_px": tracking.then_some(m.error_px),
+        "processing_ms": (running && m.timestamp_us != 0).then_some(m.processing_ms),
+        "map_id": m.map_id, "revision": m.revision,
+        "keyframes": m.keyframes, "landmarks": m.landmarks,
+        "loops": m.loops, "relocalizations": m.relocalizations,
+    })
+}
+
 pub fn dashboard(s: &VisionStatus, timings: Timings) -> Value {
     let accel = (s.accel_valid != 0).then(|| {
         json!({
@@ -68,17 +100,22 @@ pub fn dashboard(s: &VisionStatus, timings: Timings) -> Value {
     let error = String::from_utf8_lossy(&s.error);
     json!({
         "capture": s.capture != 0, "frame": s.frame, "pair_delta_ms": s.pair_delta_ms,
+        "take": s.take, "recording": s.recording != 0, "recorded_frames": s.recorded_frames,
+        "replay": (s.replay != 0).then(|| json!({
+            "finished": s.replay == 2, "tracked": s.tracked, "losses": s.losses,
+            "maps": s.maps, "elapsed_ms": s.replay_ms,
+        })),
         "mode": if s.focus != 0 { "focus" } else { "depth" },
         "focus_camera": if s.right != 0 { "right" } else { "left" },
         "detection_enabled": s.detection_enabled != 0,
         "detection_failed": s.detection_failed != 0,
         "exposure": s.exposure, "gain": s.gain, "auto_exposure": s.auto_exposure != 0,
         "ae_level_left": s.ae_level[0], "ae_level_right": s.ae_level[1],
-        "ae_clipped_percent": s.ae_clipped_percent, "swapped": true,
+        "ae_clipped_percent": s.ae_clipped_percent,
         "calibrated": s.calibrated != 0, "offset_px": s.offset_px,
         "scale_px_mm": s.scale_px_mm, "vertical_px": s.vertical_px,
         "auto_vertical_px": s.auto_vertical_px,
-        "accel": accel, "diagnostics": diagnostics(s, timings),
+        "accel": accel, "diagnostics": diagnostics(s, timings), "slam": slam(s),
         "error": error.trim_end_matches('\0'),
     })
 }

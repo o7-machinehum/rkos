@@ -1,6 +1,6 @@
 use anyhow::{Context, Result, ensure};
 use c2kit_common::{
-    CHECKIN_INTERVAL, CheckIn, CheckInReply, DEVICE_FRAME_LIMIT, DEVICE_PROTOCOL, DeviceAction,
+    CHECKIN_INTERVAL, CheckIn, DEVICE_FRAME_LIMIT, DeviceAction, DeviceJob,
     FIRMWARE_TRANSFER_TIMEOUT, HANDSHAKE_TIMEOUT, JobResult, MAX_FIRMWARE_ZIP_BYTES, load_settings,
     valid_token,
 };
@@ -82,8 +82,6 @@ fn device_specs(local_ip: Option<IpAddr>) -> Value {
         "c2kitVersion": c2kit_common::VERSION,
         "hardwareModel": hardware_model.trim_end_matches('\0'),
         "hardwareId": compatible.split('\0').next().unwrap_or_default(),
-        "diagnostic_poll": true,
-        "firmware_upload": true,
     })
 }
 
@@ -116,7 +114,7 @@ async fn connect(
 async fn check_in(
     stream: &mut BufReader<SslStream<TcpStream>>,
     frame: &str,
-) -> Result<CheckInReply> {
+) -> Result<Option<DeviceJob>> {
     let deadline = CHECKIN_INTERVAL + HANDSHAKE_TIMEOUT;
     timeout(deadline, stream.write_all(frame.as_bytes())).await??;
     let mut reply = Vec::new();
@@ -150,14 +148,10 @@ async fn monitor(
     let mut report = network_ota::boot_result(key).await;
     loop {
         let frame = serde_json::to_string(&CheckIn {
-            protocol: DEVICE_PROTOCOL,
             specs: device_specs(local_ip),
             result: report.take(),
         })?;
-        let reply = check_in(&mut stream, &format!("{key} {frame}\n")).await?;
-        // The server already waited for the next check-in unless it sent firmware.
-        let mut wait = !reply.diagnostic_poll;
-        if let Some(job) = reply.job {
+        if let Some(job) = check_in(&mut stream, &format!("{key} {frame}\n")).await? {
             let (success, detail) = match job.action {
                 DeviceAction::Diagnostic { command } => match shell.run(&command).await {
                     Ok(output) if output.status == 0 => (true, output.text),
@@ -165,7 +159,6 @@ async fn monitor(
                     Err(error) => (false, error.to_string()),
                 },
                 DeviceAction::FirmwareUpload { bytes, sha256 } => {
-                    wait = true;
                     ensure!(
                         (1..=MAX_FIRMWARE_ZIP_BYTES).contains(&bytes),
                         "Invalid firmware transfer size."
@@ -184,7 +177,11 @@ async fn monitor(
                     }
                     match result {
                         Ok(()) => return Ok(()), // The next boot reports the installed filesystem.
-                        Err(error) => (false, error.to_string()),
+                        Err(error) => {
+                            // Firmware transfers bypass the server's normal check-in wait.
+                            sleep(CHECKIN_INTERVAL).await;
+                            (false, error.to_string())
+                        }
                     }
                 }
             };
@@ -193,9 +190,6 @@ async fn monitor(
                 success,
                 detail,
             });
-        }
-        if wait {
-            sleep(CHECKIN_INTERVAL).await;
         }
     }
 }

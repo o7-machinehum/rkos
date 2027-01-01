@@ -90,7 +90,7 @@ static int prepare_reply(struct Client *client, struct Reply reply)
 {
     if (reply.length > VISION_MAX_PAYLOAD)
         return -1;
-    struct VisionReply header = {VISION_VERSION, reply.result, reply.length};
+    struct VisionReply header = {reply.result, reply.length};
     client->length = sizeof(header) + reply.length;
     client->output = malloc(client->length);
     if (!client->output)

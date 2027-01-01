@@ -260,11 +260,14 @@ int apply_sensor_settings(int exposure, int gain)
 
 void capture_stop(struct Vision *state)
 {
+    record_set(state, 0);
     camera_close(&state->cameras[0]);
     camera_close(&state->cameras[1]);
     free(state->focus_bmp);
     state->focus_bmp = NULL;
     state->capture = 0;
+    if (state->slam.state != VISION_SLAM_OFF)
+        slam_pause(&state->slam);
     state->frame = 0;
     detection_stop();
     state->stereo = (struct StereoState){0};
@@ -326,6 +329,20 @@ static int release_pending(struct Vision *state, struct Camera *camera)
     return requeue(state, camera, index);
 }
 
+/* Live capture and SD replay feed the same matched pair and sensor clock. */
+void process_stereo(struct Vision *state, int64_t timestamp_us)
+{
+    int64_t start = monotonic_us();
+    depth_compute(state->latest[0], state->latest[1], &state->calibration, &state->stereo,
+                  state->depth_visual, state->depth_mm);
+    int64_t after_depth = monotonic_us();
+    timing_sample(&state->diagnostics.depth, (after_depth - start) / 1000.0);
+    if (state->slam.state != VISION_SLAM_OFF) {
+        slam_update(state, timestamp_us);
+        state->slam.processing_ms = (monotonic_us() - after_depth) / 1000.0f;
+    }
+}
+
 /* Select both DMA buffers before unpacking either image. A new sensor frame
  * can arrive during unpacking, even when both exposures start together. */
 static int process_pending(struct Vision *state)
@@ -361,9 +378,9 @@ static int process_pending(struct Vision *state)
     if (state->focus_mode) {
         state->last_focus_ms = monotonic_ms();
     } else {
-        depth_compute(state->latest[0], state->latest[1], &state->calibration, &state->stereo,
-                      state->depth_visual, state->depth_mm);
-        timing_sample(&d->depth, (monotonic_us() - unpacked_us) / 1000.0);
+        process_stereo(state, cameras[LEFT_CAMERA].timestamp_us);
+        if (state->recording)
+            record_pair(state, cameras[LEFT_CAMERA].timestamp_us);
     }
     state->frame++;
     int64_t ae_start_us = monotonic_us();

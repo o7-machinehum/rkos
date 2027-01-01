@@ -15,7 +15,6 @@ pub struct Reply {
 impl VisionRequest {
     pub fn new(operation: u32) -> Self {
         Self {
-            version: VISION_VERSION,
             operation,
             ..Self::zeroed()
         }
@@ -44,7 +43,7 @@ fn connect() -> io::Result<Socket> {
 fn read_reply(mut stream: impl Read) -> io::Result<Reply> {
     let mut header = VisionReply::zeroed();
     stream.read_exact(bytes_of_mut(&mut header))?;
-    if header.version != VISION_VERSION || header.length > VISION_MAX_PAYLOAD {
+    if header.length > VISION_MAX_PAYLOAD {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "invalid vision reply",

@@ -1,6 +1,10 @@
 ROCKCHIP_RVE_VERSION = 824b817f889c2cbff1d48fcdb18ab494a68f69d1
-ROCKCHIP_RVE_SITE = https://raw.githubusercontent.com/LuckfoxTECH/luckfox-pico/$(ROCKCHIP_RVE_VERSION)/media/ive/ive/lib
+ROCKCHIP_RVE_MEDIA = https://raw.githubusercontent.com/LuckfoxTECH/luckfox-pico/$(ROCKCHIP_RVE_VERSION)/media
+ROCKCHIP_RVE_SITE = $(ROCKCHIP_RVE_MEDIA)/ive/ive/lib
 ROCKCHIP_RVE_SOURCE = librve.a
+ROCKCHIP_RVE_EXTRA_DOWNLOADS = \
+	$(addprefix $(ROCKCHIP_RVE_MEDIA)/ive/ive/include/,rk_ive.h rk_mpi_ive.h rk_comm_ive.h) \
+	$(addprefix $(ROCKCHIP_RVE_MEDIA)/rockit/rockit/mpi/sdk/include/,rk_type.h rk_common.h rk_defines.h rk_errno.h)
 ROCKCHIP_RVE_LICENSE = Proprietary
 ROCKCHIP_RVE_REDISTRIBUTE = NO
 ROCKCHIP_RVE_INSTALL_STAGING = YES
@@ -12,6 +16,9 @@ endef
 
 define ROCKCHIP_RVE_INSTALL_STAGING_CMDS
 	$(INSTALL) -D -m 0644 $(@D)/librve.a $(STAGING_DIR)/usr/lib/librve.a
+	$(INSTALL) -d $(STAGING_DIR)/usr/include/rve
+	$(INSTALL) -m 0644 $(addprefix $(ROCKCHIP_RVE_DL_DIR)/,$(notdir $(ROCKCHIP_RVE_EXTRA_DOWNLOADS))) \
+		$(STAGING_DIR)/usr/include/rve/
 endef
 
 $(eval $(generic-package))

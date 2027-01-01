@@ -12,22 +12,13 @@ pub const DEVICE_KEY_SIZE: usize = 64;
 pub const DEVICE_FRAME_LIMIT: usize = 64 * 1024;
 pub const CHECKIN_INTERVAL: Duration = Duration::from_secs(15);
 pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
-pub const DEVICE_PROTOCOL: u8 = 2;
 pub const MAX_FIRMWARE_ZIP_BYTES: u64 = 561 * 1024 * 1024;
 pub const FIRMWARE_TRANSFER_TIMEOUT: Duration = Duration::from_secs(300);
 
 #[derive(Deserialize, Serialize)]
 pub struct CheckIn {
-    pub protocol: u8,
     pub specs: serde_json::Value,
     pub result: Option<JobResult>,
-}
-
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct CheckInReply {
-    pub job: Option<DeviceJob>,
-    pub diagnostic_poll: bool,
 }
 
 #[derive(Deserialize, Serialize)]

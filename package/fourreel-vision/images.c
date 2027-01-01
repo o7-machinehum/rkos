@@ -131,7 +131,7 @@ struct Reply image_request(const struct Vision *state, const struct VisionReques
     const uint8_t *image;
     switch (request->operation) {
     case VISION_PREVIEW:
-        if (!state->capture || state->focus_mode || !state->frame)
+        if ((!state->capture && !state->replay.file) || state->focus_mode || !state->frame)
             return reply_error(VISION_CONFLICT, "stereo preview is unavailable");
         make_preview(state);
         return (struct Reply){VISION_OK, preview, sizeof(preview)};

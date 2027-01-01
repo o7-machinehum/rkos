@@ -42,13 +42,23 @@ static void diagnostics(const struct Vision *state, struct VisionStatus *out)
 static struct Reply status_reply(const struct Vision *state)
 {
     static struct VisionStatus status;
+    const struct Replay *r = &state->replay;
     status = (struct VisionStatus){
         .frame = state->frame,
-        .capture = state->capture,
+        .slam = state->slam,
+        .capture = state->capture || r->file,
+        .take = state->take,
+        .recording = state->recording != NULL,
+        .recorded_frames = state->recorded_frames,
+        .replay = !r->file ? 0 : r->next_us ? 1 : 2,
+        .tracked = r->tracked,
+        .losses = r->losses,
+        .maps = r->file ? state->slam.map_id - r->first_map : 0,
+        .replay_ms = r->elapsed_ms,
         .focus = state->focus_mode,
         .right = state->focus_side,
         .word_raw = state->cameras[0].word_raw && state->cameras[1].word_raw,
-        .pair_delta_ms = state->frame && !state->focus_mode ? state->pair_delta_ms : -1,
+        .pair_delta_ms = state->frame && !state->focus_mode && !r->file ? state->pair_delta_ms : -1,
         .detection_enabled = state->detection_enabled,
         .detection_failed = detection_failed(),
         .exposure = state->exposure,
@@ -85,21 +95,29 @@ static struct Reply set_capture(struct Vision *state, const struct VisionRequest
     return ok;
 }
 
-static struct Reply set_detection(struct Vision *state, int enabled)
+static struct Reply set_features(struct Vision *state, int detection, int slam)
 {
-    int start_capture = enabled && !state->capture && !state->focus_mode;
+    int was_mapping = state->slam.state != VISION_SLAM_OFF;
+    if (slam && !state->calibration.valid)
+        return reply_error(VISION_CONFLICT, "SLAM requires stereo calibration");
+    if (detection == state->detection_enabled && slam == was_mapping)
+        return ok;
+    int start_capture = !state->capture && !state->focus_mode &&
+        ((detection && !state->detection_enabled) || (slam && !was_mapping));
     if (start_capture && capture_start(state) < 0)
         return reply_error(VISION_UNAVAILABLE, state->error);
-    if (enabled == state->detection_enabled)
-        return ok;
-    if (save_detection_enabled(enabled) < 0) {
+    if (save_vision_settings(detection, slam) < 0) {
         if (start_capture)
             capture_stop(state);
-        return reply_error(VISION_IO_ERROR, "could not save detection setting");
+        return reply_error(VISION_IO_ERROR, "could not save vision settings");
     }
-    state->detection_enabled = enabled;
-    if (!enabled)
+    if (!detection && state->detection_enabled)
         detection_stop();
+    state->detection_enabled = detection;
+    if (!slam)
+        state->slam.state = VISION_SLAM_OFF;
+    else if (!was_mapping)
+        slam_pause(&state->slam);
     return ok;
 }
 
@@ -147,6 +165,7 @@ static struct Reply calibrate(struct Vision *state, const struct VisionRequest *
     /* Discard matches from the previous calibration before recomputing depth. */
     state->calibration = calibration;
     state->stereo = (struct StereoState){0};
+    slam_reset(&state->slam);
     if (state->frame && !state->focus_mode)
         depth_compute(state->latest[0], state->latest[1], &state->calibration, &state->stereo,
                       state->depth_visual, state->depth_mm);
@@ -155,21 +174,32 @@ static struct Reply calibrate(struct Vision *state, const struct VisionRequest *
 
 struct Reply run_command(struct Vision *state, const struct VisionRequest *request)
 {
-    if (request->version != VISION_VERSION)
-        return reply_error(VISION_INVALID, "unsupported protocol version");
     /* Other local clients can bypass the dashboard's validation. */
     if ((unsigned)request->enabled > 1 || (unsigned)request->focus > 1 ||
         (unsigned)request->right > 1 || (unsigned)request->far_slot > 1 ||
         (unsigned)request->auto_exposure > 1)
         return reply_error(VISION_INVALID, "invalid flag or image index");
 
+    if (request->operation == VISION_REPLAY)
+        return replay_set(state, request->enabled);
+    if (state->replay.file && request->operation >= VISION_CAPTURE && request->operation != VISION_SLAM_MAP)
+        return reply_error(VISION_CONFLICT, "Return to live capture before changing settings");
     switch (request->operation) {
     case VISION_STATUS:
         return status_reply(state);
     case VISION_CAPTURE:
         return set_capture(state, request);
+    case VISION_RECORD:
+        return record_set(state, request->enabled);
     case VISION_DETECTION:
-        return set_detection(state, request->enabled);
+        return set_features(state, request->enabled, state->slam.state != VISION_SLAM_OFF);
+    case VISION_SLAM:
+        return set_features(state, state->detection_enabled, request->enabled);
+    case VISION_SLAM_RESET:
+        slam_reset(&state->slam);
+        return ok;
+    case VISION_SLAM_MAP:
+        return slam_map(&state->slam);
     case VISION_SETTINGS:
         return set_controls(state, request);
     case VISION_SNAPSHOT:

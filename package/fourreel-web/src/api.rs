@@ -6,7 +6,8 @@ use serde_json::json;
 
 fn query(path: &str) -> Result<VisionRequest, Error> {
     let operation = match path {
-        "/api/status" => VISION_STATUS,
+        "/api/status" | "/api/slam" => VISION_STATUS,
+        "/api/slam/map" | "/api/slam/map.bin" => VISION_SLAM_MAP,
         "/api/preview" => VISION_PREVIEW,
         "/api/detections" => VISION_DETECTIONS,
         "/api/focus.bmp" => VISION_FOCUS_BMP,
@@ -61,7 +62,13 @@ pub fn route(request: &Request, timings: Timings) -> Result<Response, Error> {
     if command.operation == VISION_STATUS {
         let snapshot = bytemuck::try_pod_read_unaligned::<VisionStatus>(&body)
             .map_err(|_| Error::new(503, "invalid vision status"))?;
+        if request.path == "/api/slam" {
+            return Ok(Response::json(200, status::slam(&snapshot)));
+        }
         return Ok(Response::json(200, status::dashboard(&snapshot, timings)));
+    }
+    if request.path == "/api/slam/map" {
+        return map_response(&body);
     }
     let bmp = request.path.ends_with(".bmp");
     Ok(Response {
@@ -76,5 +83,41 @@ pub fn route(request: &Request, timings: Timings) -> Result<Response, Error> {
             "application/octet-stream"
         },
         body: body.into(),
+    })
+}
+
+fn map_response(body: &[u8]) -> Result<Response, Error> {
+    let invalid = || Error::new(503, "invalid map");
+    let (header, data) = body
+        .split_at_checked(size_of::<VisionMap>())
+        .ok_or_else(invalid)?;
+    let map: VisionMap = bytemuck::pod_read_unaligned(header);
+    let points = bytemuck::try_cast_slice::<u8, [f32; 3]>(data).map_err(|_| invalid())?;
+    let (path, points) = points
+        .split_at_checked(map.keyframes as usize)
+        .ok_or_else(invalid)?;
+    let (landmarks, surface) = points
+        .split_at_checked(map.landmarks as usize)
+        .ok_or_else(invalid)?;
+    if surface.len() != map.surface as usize {
+        return Err(invalid());
+    }
+    // Serialize the borrowed arrays directly. A Value per coordinate would
+    // consume several megabytes on the camera during a map download.
+    let mut json = format!(
+        "{{\"map_id\":{},\"revision\":{},\"keyframes_m\":",
+        map.map_id, map.revision
+    )
+    .into_bytes();
+    serde_json::to_writer(&mut json, path).map_err(|_| invalid())?;
+    json.extend_from_slice(b",\"landmarks_m\":");
+    serde_json::to_writer(&mut json, landmarks).map_err(|_| invalid())?;
+    json.extend_from_slice(b",\"surface_m\":");
+    serde_json::to_writer(&mut json, surface).map_err(|_| invalid())?;
+    json.push(b'}');
+    Ok(Response {
+        status: 200,
+        content_type: "application/json",
+        body: json.into(),
     })
 }

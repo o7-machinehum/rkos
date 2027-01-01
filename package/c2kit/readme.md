@@ -28,6 +28,6 @@ To link an RKOS device, set the listener bind address and public host to address
 
 The client reads `/etc/c2kitc.toml` and the daemon reads `/etc/c2kitd.toml`. Pass a different TOML path as the first argument. Relative TLS and web asset paths resolve from the config directory. A relative database path resolves from the working directory.
 
-Omit `[device]` to run the dashboard alone. The device listener accepts protocol 2 only.
+Omit `[device]` to run the dashboard alone.
 
 The daemon creates the current schema on startup. It does not migrate historical schemas or import old firmware jobs. Finish outstanding updates before switching versions. New uploads use the database basename with a `.updates` extension.

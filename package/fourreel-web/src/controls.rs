@@ -77,6 +77,19 @@ pub fn command(path: &str, body: &[u8]) -> Result<VisionRequest, Error> {
     }
     match path {
         "/api/capture" => capture(&fields),
+        "/api/record" => Ok(VisionRequest {
+            enabled: flag(&fields, "enabled")?,
+            ..VisionRequest::new(VISION_RECORD)
+        }),
+        "/api/replay" => Ok(VisionRequest {
+            enabled: flag(&fields, "enabled")?,
+            ..VisionRequest::new(VISION_REPLAY)
+        }),
+        "/api/slam" => Ok(VisionRequest {
+            enabled: flag(&fields, "enabled")?,
+            ..VisionRequest::new(VISION_SLAM)
+        }),
+        "/api/slam/reset" => Ok(VisionRequest::new(VISION_SLAM_RESET)),
         "/api/detection" => Ok(VisionRequest {
             enabled: flag(&fields, "enabled")?,
             ..VisionRequest::new(VISION_DETECTION)

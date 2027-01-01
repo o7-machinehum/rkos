@@ -12,20 +12,12 @@ use std::{
 
 impl Store {
     pub fn firmware_upload_dir(&self, username: &str, id: i64) -> AppResult<PathBuf> {
-        let status = self.db.query_row(
-            "SELECT json_type(specs, '$.firmware_upload') IS 'true',
-                    EXISTS(SELECT 1 FROM firmware_updates WHERE device_id = devices.id AND state = 'queued')
-             FROM devices WHERE username = ?1 AND id = ?2",
+        let busy: bool = self.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM firmware_updates WHERE device_id = devices.id AND state = 'queued')
+             FROM devices WHERE username = ?1 AND id = ?2 AND last_seen IS NOT NULL",
             params![username, id],
-            |row| Ok((row.get::<_, bool>(0)?, row.get::<_, bool>(1)?)),
-        ).optional()?;
-        let (supported, busy) = status.ok_or(DEVICE_NOT_FOUND)?;
-        if !supported {
-            return Err(AppError::Rejected(
-                StatusCode::CONFLICT,
-                "Update the device firmware to enable Cloud ZIP uploads.",
-            ));
-        }
+            |row| row.get(0),
+        ).optional()?.ok_or(DEVICE_NOT_FOUND)?;
         if busy {
             return Err(AppError::Rejected(
                 StatusCode::CONFLICT,

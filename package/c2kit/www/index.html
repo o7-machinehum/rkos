@@ -152,7 +152,6 @@
             </div>
             <section class="settings-section" aria-labelledby="cloud-firmware-heading" data-requires-online hidden>
               <h3 id="cloud-firmware-heading">Firmware update</h3>
-              <p id="firmware-help" hidden></p>
               <form id="firmware-form" class="settings-form settings-inline">
                 <label>Firmware ZIP <input name="image" type="file" accept=".zip" required></label>
                 <button id="queue-firmware" class="settings-action" type="submit">Upload update</button>
@@ -161,8 +160,7 @@
             </section>
             <section class="settings-section" aria-labelledby="diagnostics-heading" data-requires-online hidden>
               <h3 id="diagnostics-heading">Remote Shell</h3>
-              <p id="diagnostic-status" role="status"></p>
-              <div id="diagnostic-terminal" class="terminal" hidden>
+              <div class="terminal">
                 <div id="terminal-title" class="terminal-title"></div>
                 <div id="terminal-screen" class="terminal-screen">
                   <pre id="diagnostic-output" aria-label="Shell transcript" role="log"></pre>

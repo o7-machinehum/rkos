@@ -3,7 +3,6 @@
 pub const DEPTH_W: u32 = 224;
 pub const DEPTH_H: u32 = 140;
 pub const VISION_SOCKET: &::std::ffi::CStr = c"/run/4reel-vision.sock";
-pub const VISION_VERSION: u32 = 1;
 pub const VISION_MAX_PAYLOAD: u32 = 1048576;
 pub const VISION_STATUS: u32 = 1;
 pub const VISION_PREVIEW: u32 = 2;
@@ -18,6 +17,15 @@ pub const VISION_DETECTION: u32 = 10;
 pub const VISION_SETTINGS: u32 = 11;
 pub const VISION_SNAPSHOT: u32 = 12;
 pub const VISION_CALIBRATE: u32 = 13;
+pub const VISION_SLAM: u32 = 14;
+pub const VISION_SLAM_RESET: u32 = 15;
+pub const VISION_SLAM_MAP: u32 = 16;
+pub const VISION_RECORD: u32 = 17;
+pub const VISION_REPLAY: u32 = 18;
+pub const VISION_SLAM_OFF: u32 = 0;
+pub const VISION_SLAM_INITIALIZING: u32 = 1;
+pub const VISION_SLAM_TRACKING: u32 = 2;
+pub const VISION_SLAM_LOST: u32 = 3;
 pub const VISION_MIN_EXPOSURE: u32 = 4;
 pub const VISION_MAX_EXPOSURE: u32 = 3500;
 pub const VISION_MIN_GAIN: u32 = 16;
@@ -41,7 +49,6 @@ pub struct CalPoint {
 #[repr(C)]
 #[derive(Debug, Copy, Clone, bytemuck :: Pod, bytemuck :: Zeroable)]
 pub struct VisionRequest {
-    pub version: u32,
     pub operation: u32,
     pub enabled: i32,
     pub focus: i32,
@@ -50,21 +57,47 @@ pub struct VisionRequest {
     pub exposure: i32,
     pub gain: i32,
     pub auto_exposure: i32,
-    pub reserved: i32,
     pub near_point: CalPoint,
     pub far_point: CalPoint,
 }
 #[repr(C)]
 #[derive(Debug, Copy, Clone, bytemuck :: Pod, bytemuck :: Zeroable)]
 pub struct VisionReply {
-    pub version: u32,
     pub result: u32,
     pub length: u32,
 }
 #[repr(C)]
 #[derive(Debug, Copy, Clone, bytemuck :: Pod, bytemuck :: Zeroable)]
+pub struct VisionSlam {
+    pub timestamp_us: u64,
+    pub position_m: [f32; 3usize],
+    pub orientation_xyzw: [f32; 4usize],
+    pub error_px: f32,
+    pub processing_ms: f32,
+    pub state: u32,
+    pub inliers: u16,
+    pub stereo_inliers: u16,
+    pub keyframes: u16,
+    pub landmarks: u16,
+    pub loops: u32,
+    pub relocalizations: u32,
+    pub revision: u32,
+    pub map_id: u32,
+}
+#[repr(C)]
+#[derive(Debug, Copy, Clone, bytemuck :: Pod, bytemuck :: Zeroable)]
+pub struct VisionMap {
+    pub revision: u32,
+    pub keyframes: u32,
+    pub landmarks: u32,
+    pub surface: u32,
+    pub map_id: u32,
+}
+#[repr(C)]
+#[derive(Debug, Copy, Clone, bytemuck :: Pod, bytemuck :: Zeroable)]
 pub struct VisionStatus {
     pub frame: u64,
+    pub slam: VisionSlam,
     pub raw: [u64; 2usize],
     pub decoded: [u64; 2usize],
     pub skipped: [u64; 2usize],
@@ -97,5 +130,13 @@ pub struct VisionStatus {
     pub ae_level: [i32; 2usize],
     pub calibrated: i32,
     pub accel_valid: i32,
+    pub recording: u32,
+    pub recorded_frames: u32,
+    pub take: u32,
+    pub replay: u32,
+    pub tracked: u32,
+    pub losses: u32,
+    pub maps: u32,
+    pub replay_ms: u32,
     pub error: [u8; 128usize],
 }

@@ -5,8 +5,8 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use c2kit_common::{
-    CHECKIN_INTERVAL, CheckIn, CheckInReply, DEVICE_FRAME_LIMIT, DEVICE_PROTOCOL, DeviceAction,
-    DeviceJob, FIRMWARE_TRANSFER_TIMEOUT, HANDSHAKE_TIMEOUT, JobResult, valid_token,
+    CHECKIN_INTERVAL, CheckIn, DEVICE_FRAME_LIMIT, DeviceAction, DeviceJob,
+    FIRMWARE_TRANSFER_TIMEOUT, HANDSHAKE_TIMEOUT, JobResult, valid_token,
 };
 use openssl::{
     asn1::Asn1Time,
@@ -95,7 +95,7 @@ fn parse_frame(frame: &[u8]) -> Option<(&str, CheckIn)> {
         return None;
     }
     let checkin: CheckIn = serde_json::from_str(data).ok()?;
-    (checkin.protocol == DEVICE_PROTOCOL && checkin.specs.is_object()).then_some((key, checkin))
+    checkin.specs.is_object().then_some((key, checkin))
 }
 
 async fn monitor(
@@ -159,7 +159,6 @@ async fn monitor(
         if now < next_checkin && live_result.is_none() {
             return Ok(());
         }
-        let diagnostic_poll = specs["diagnostic_poll"] == true;
         let key = key.to_owned();
         let reply = with_store(store.clone(), {
             let address = address.clone();
@@ -168,12 +167,9 @@ async fn monitor(
                 let Some(id) = store.check_in(&key, &address, &specs, report)? else {
                     return Ok(None);
                 };
-                let firmware = if specs["firmware_upload"] == true {
-                    store.pending_firmware(id)?
-                } else {
-                    None
-                };
-                let request = (diagnostic_poll && firmware.is_none())
+                let firmware = store.pending_firmware(id)?;
+                let request = firmware
+                    .is_none()
                     .then(|| store.ready_for_diagnostics(id, &key));
                 Ok(Some((firmware, request)))
             }
@@ -207,11 +203,7 @@ async fn monitor(
                 }
             }
         }
-        let mut reply = serde_json::to_vec(&CheckInReply {
-            job,
-            diagnostic_poll,
-        })
-        .context("Encode device reply.")?;
+        let mut reply = serde_json::to_vec(&job).context("Encode device reply.")?;
         reply.push(b'\n');
         registered = Some(key);
         next_checkin = now + Duration::from_secs(5);

@@ -5,10 +5,8 @@
 #include "depth.h"
 
 /* Local SOCK_STREAM connection: one request, one reply header, then length bytes.
- * Both peers run on the same machine. Use fixed-width fields and native byte order.
- * Bump the version and regenerate the Rust bindings when changing the layout. */
+ * Both services ship together. Regenerate the Rust bindings after layout changes. */
 #define VISION_SOCKET "/run/4reel-vision.sock"
-#define VISION_VERSION 1
 #define VISION_MAX_PAYLOAD 1048576
 
 #define VISION_STATUS 1
@@ -24,6 +22,16 @@
 #define VISION_SETTINGS 11
 #define VISION_SNAPSHOT 12
 #define VISION_CALIBRATE 13
+#define VISION_SLAM 14
+#define VISION_SLAM_RESET 15
+#define VISION_SLAM_MAP 16
+#define VISION_RECORD 17
+#define VISION_REPLAY 18
+
+#define VISION_SLAM_OFF 0
+#define VISION_SLAM_INITIALIZING 1
+#define VISION_SLAM_TRACKING 2
+#define VISION_SLAM_LOST 3
 
 /* The sensor shows alternating-row artifacts near its nominal 3652-line limit. */
 #define VISION_MIN_EXPOSURE 4
@@ -32,7 +40,6 @@
 #define VISION_MAX_GAIN 248
 
 struct VisionRequest {
-    uint32_t version;
     uint32_t operation;
     int32_t enabled;
     int32_t focus;
@@ -41,7 +48,6 @@ struct VisionRequest {
     int32_t exposure;
     int32_t gain;
     int32_t auto_exposure;
-    int32_t reserved;
     struct CalPoint near_point;
     struct CalPoint far_point;
 };
@@ -54,14 +60,42 @@ struct VisionRequest {
 #define VISION_IO_ERROR 4
 
 struct VisionReply {
-    uint32_t version;
     uint32_t result;
     uint32_t length;
+};
+
+/* The pose takes a point from the left camera into this map's first keyframe.
+ * Only TRACKING has a current pose. Coordinates are right, down, forward. */
+struct VisionSlam {
+    uint64_t timestamp_us;
+    float position_m[3];
+    float orientation_xyzw[4];
+    float error_px;
+    float processing_ms;
+    uint32_t state;
+    uint16_t inliers;
+    uint16_t stereo_inliers;
+    uint16_t keyframes;
+    uint16_t landmarks;
+    uint32_t loops;
+    uint32_t relocalizations;
+    uint32_t revision;
+    uint32_t map_id;
+};
+
+/* Followed by camera centres, landmarks and surface points, each float[3] in metres. */
+struct VisionMap {
+    uint32_t revision;
+    uint32_t keyframes;
+    uint32_t landmarks;
+    uint32_t surface;
+    uint32_t map_id;
 };
 
 /* Counters use physical left/right order. NaN marks an unsampled metric. */
 struct VisionStatus {
     uint64_t frame;
+    struct VisionSlam slam;
     uint64_t raw[2];
     uint64_t decoded[2];
     uint64_t skipped[2];
@@ -94,6 +128,14 @@ struct VisionStatus {
     int32_t ae_level[2];
     int32_t calibrated;
     int32_t accel_valid;
+    uint32_t recording;
+    uint32_t recorded_frames;
+    uint32_t take;
+    uint32_t replay;
+    uint32_t tracked;
+    uint32_t losses;
+    uint32_t maps;
+    uint32_t replay_ms;
     uint8_t error[128];
 };
 

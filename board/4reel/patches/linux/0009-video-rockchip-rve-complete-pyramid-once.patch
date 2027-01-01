@@ -1,0 +1,65 @@
+Subject: [PATCH] video: rockchip: rve: check list completion in the IRQ handler
+
+A pyramid generates several interrupts. If the last link finishes before
+the thread handles a previous interrupt, both wakes can observe LLP_DONE
+and the second one finds no running job. Check the status at interrupt
+time and wake the completion thread once per list. Keep the existing
+error handling and count all interrupts.
+
+Upstream: board-specific vendor kernel
+---
+--- a/drivers/video/rockchip/rve/rve_drv.c
++++ b/drivers/video/rockchip/rve/rve_drv.c
+@@ -532,6 +532,12 @@
+ 	struct rve_scheduler_t *scheduler = data;
+ 	u32 error_flag;
+ 
++	/* Each link of a pyramid can interrupt. Acknowledge first so the
++	 * last link completing during the status read remains pending.
++	 * A deferred status read can mistake two links for the same end.
++	 */
++	rve_write(0x30000, RVE_SWREG1_IVE_IRQ, scheduler);
++	scheduler->session.total_int_cnt++;
+ 	error_flag = rve_read(RVE_SWREG6_IVE_WORK_STA, scheduler);
+ 
+ 	if (error_flag & 0x6) {
+@@ -543,10 +549,9 @@
+ 			pr_err("irq: timeout error");
+ 
+ 		scheduler->ops->soft_reset(scheduler);
+-	}
+-
+-	/* clear INT */
+-	rve_write(0x30000, RVE_SWREG1_IVE_IRQ, scheduler);
++	} else if ((error_flag & RVE_LLP_MODE) && !(error_flag & RVE_LLP_DONE)) {
++		return IRQ_HANDLED;
++	}
+ 
+ 	return IRQ_WAKE_THREAD;
+ }
+@@ -558,7 +563,6 @@
+ 	u32 error_flag;
+ 
+ 	job = scheduler->running_job;
+-	scheduler->session.total_int_cnt++;
+ 
+ 	if (!job) {
+ 		pr_err("running job is invalid on irq thread\n");
+@@ -577,17 +581,8 @@
+ 		}
+ 	}
+ 
+-	/* if llp mode*/
+-	if ((error_flag & RVE_LLP_MODE) &&
+-	    (!(error_flag & RVE_LLP_DONE))) {
+-		if (DEBUGGER_EN(INT_FLAG))
+-			pr_err("irq: llp mode need to skip rve_job_done");
+-		goto skip_job_done;
+-	}
+-
+ 	rve_job_done(scheduler, 0);
+ 
+-skip_job_done:
+ 	return IRQ_HANDLED;
+ }
+ 
