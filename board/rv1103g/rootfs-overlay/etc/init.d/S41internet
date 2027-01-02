@@ -12,11 +12,18 @@ case "${1-}" in
 			echo eth0 > "$activity/device_name"
 			echo 1 > "$activity/rx"
 			echo 1 > "$activity/tx"
-			start-stop-daemon -S -b -m -p /run/rkos-dhcp.pid -x /bin/busybox -- udhcpc -f -i eth0
+			if [ -x /usr/sbin/usb-gateway ]; then
+				# On RK Sentinel, ifplugd starts udhcpc on Ethernet carrier.
+				touch /run/usb-dhcp.opts
+				start-stop-daemon -S -b -m -p /run/usb-gateway.pid -x /bin/busybox -- sh /usr/sbin/usb-gateway
+			else
+				start-stop-daemon -S -b -m -p /run/rkos-dhcp.pid -x /bin/busybox -- udhcpc -f -i eth0
+			fi
 		fi
 		start-stop-daemon -S -b -m -p /run/rkos-ntp.pid -x /bin/busybox -- ntpd -n -p pool.ntp.org
 		;;
 	stop)
+		[ ! -f /run/usb-gateway.pid ] || start-stop-daemon -K -p /run/usb-gateway.pid -x /bin/busybox
 		start-stop-daemon -K -p /run/rkos-ntp.pid -x /bin/busybox
 		[ ! -f /run/rkos-dhcp.pid ] || start-stop-daemon -K -p /run/rkos-dhcp.pid -x /bin/busybox
 		;;

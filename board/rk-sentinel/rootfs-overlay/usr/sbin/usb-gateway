@@ -1,0 +1,27 @@
+#!/bin/sh
+options() {
+	if ping -I eth0 -c 1 -W 2 1.1.1.1 >/dev/null 2>&1; then
+		echo 'tag:usb0,option:router,192.168.77.1'
+		awk '/^nameserver / { dns = dns "," $2 }
+		     END { if (dns) print "tag:usb0,option:dns-server" dns }' /etc/resolv.conf
+	else
+		# Keep the LAN reachable without taking over the laptop's default route.
+		ip route show dev eth0 | awk '/scope link/ && $1 ~ /\// {
+			print "tag:usb0,option:classless-static-route," $1 ",192.168.77.1"
+		}'
+	fi
+}
+
+opts=/run/usb-dhcp.opts
+while sleep 5; do
+	new=$(options)
+	[ "$new" = "$(cat "$opts")" ] && continue
+	printf '%s\n' "$new" > "$opts" || continue
+	kill -HUP "$(cat /run/dnsmasq.pid)" || continue
+
+	# Prompt an existing client to renew its lease.
+	[ -s /run/usb-dhcp.leases ] || continue
+	ip link set usb0 down
+	sleep 2
+	ip link set usb0 up
+done

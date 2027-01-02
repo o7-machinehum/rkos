@@ -26,6 +26,18 @@ make -C build/4reel menuconfig
 make -C build/4reel
 ```
 
+## Networking
+Assuming the network you plug `eth0` into is DHCPing addresses on the `192.168.1.x` subnet.
+
+
+| Interface | IP address |
+|---|---|
+| `eth0` | `192.168.1.x` (dhcp)  |
+| `usb0` | `192.168.77.1` (fixed) |
+| Target machine | `192.168.77.10`–`192.168.77.20` |
+
+With USB-C alone, `eth0` has no IP. All traffic from your target machine is NAT'd through to ethernet, so the adapter will effectivly work as an adapter.
+
 ## OTA Update
 
 The two images are written to `build/<board>/images/`.

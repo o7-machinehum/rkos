@@ -1,0 +1,16 @@
+#!/bin/sh
+# Start Ethernet DHCP on first link. Release on unplug and wake the same
+# client on replug, even if its lease on the previous LAN is still valid.
+pid=/run/rkos-dhcp.pid
+case "$2" in
+	up)
+		if [ -s "$pid" ] && start-stop-daemon -K -q -s USR1 -p "$pid" -x /bin/busybox; then
+			exit 0
+		fi
+		start-stop-daemon -S -b -m -p "$pid" -x /bin/busybox -- \
+			udhcpc -f -i "$1" -O staticroutes -A 5
+		;;
+	down)
+		start-stop-daemon -K -q -s USR2 -p "$pid" -x /bin/busybox
+		;;
+esac

@@ -1,0 +1,2 @@
+# Follow eth0 carrier, ignoring brief negotiation glitches and shutdown.
+IFPLUGD_ARGS="-m i -d 1 -I -q"
