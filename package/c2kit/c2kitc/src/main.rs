@@ -33,6 +33,16 @@ mod ota;
 mod provision;
 mod web;
 
+fn os_version() -> String {
+    std::fs::read_to_string("/etc/os-release")
+        .unwrap_or_default()
+        .lines()
+        .find_map(|line| line.strip_prefix("VERSION_ID="))
+        .unwrap_or_default()
+        .trim_matches(['"', '\''])
+        .to_owned()
+}
+
 fn device_specs(local_ip: Option<IpAddr>) -> Value {
     let read = |path| std::fs::read_to_string(path).unwrap_or_default();
     let memory = read("/proc/meminfo");
@@ -62,12 +72,6 @@ fn device_specs(local_ip: Option<IpAddr>) -> Value {
             info.f_bavail as u64 * block_size,
         )
     });
-    let os_release = read("/etc/os-release");
-    let os_version = os_release
-        .lines()
-        .find_map(|line| line.strip_prefix("VERSION_ID="))
-        .unwrap_or_default()
-        .trim_matches(['"', '\'']);
     let hardware_model = read("/sys/firmware/devicetree/base/model");
     let compatible = read("/sys/firmware/devicetree/base/compatible");
     json!({
@@ -78,7 +82,7 @@ fn device_specs(local_ip: Option<IpAddr>) -> Value {
         "diskUsedBytes": disk_usage.map(|(used, _)| used),
         "diskFreeBytes": disk_usage.map(|(_, free)| free),
         "localIp": local_ip,
-        "osVersion": os_version,
+        "osVersion": os_version(),
         "c2kitVersion": c2kit_common::VERSION,
         "hardwareModel": hardware_model.trim_end_matches('\0'),
         "hardwareId": compatible.split('\0').next().unwrap_or_default(),

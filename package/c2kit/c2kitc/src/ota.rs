@@ -19,10 +19,34 @@ const ROOT_START: u64 = 48 * 1024 * 1024 / SECTOR;
 const ROOT_SECTORS: u64 = 512 * 1024 * 1024 / SECTOR;
 const MAX_IMAGE_BYTES: u64 = (ROOT_START + ROOT_SECTORS) * SECTOR;
 const ARCHIVE_DIRECTORY: &str = "/boot";
-pub const EXT4_UUID_OFFSET: u64 = 1024 + 104;
+const EXT4_UUID_OFFSET: u64 = 1024 + 104;
 const DISK_SIGNATURE: [u8; 4] = 0x4f544134u32.to_le_bytes();
 const UPDATE_MAGIC: &[u8; 8] = b"RKLOTA01";
 static UPLOAD_LOCK: Mutex<()> = Mutex::const_new(());
+
+async fn pending(disk: &mut File) -> Result<bool> {
+    disk.seek(SeekFrom::End(-(SECTOR as i64))).await?;
+    let mut magic = [0; 8];
+    disk.read_exact(&mut magic).await?;
+    Ok(&magic == UPDATE_MAGIC)
+}
+
+async fn root_uuid(file: &mut File, start: u64) -> Result<[u8; 16]> {
+    file.seek(SeekFrom::Start(start + EXT4_UUID_OFFSET)).await?;
+    let mut uuid = [0; 16];
+    file.read_exact(&mut uuid).await?;
+    Ok(uuid)
+}
+
+pub async fn installed_uuid() -> Result<Option<[u8; 16]>> {
+    // U-Boot clears this marker only after verifying the SD write. The old
+    // filesystem can already have the expected UUID when reinstalling an image.
+    if pending(&mut File::open(DISK).await?).await? {
+        return Ok(None);
+    }
+    let mut root = File::open("/dev/mmcblk0p1").await?;
+    Ok(Some(root_uuid(&mut root, 0).await?))
+}
 
 async fn sysfs_number(path: &str) -> Result<u64> {
     Ok(fs::read_to_string(path).await?.trim().parse()?)
@@ -113,7 +137,7 @@ async fn publish_update(
     marker_offset: u64,
     digest: [u8; 32],
     before_pending: impl FnOnce([u8; 16]) -> Result<()>,
-) -> Result<()> {
+) -> Result<[u8; 16]> {
     // Discard clean cached staging pages before reading back the update.
     unsafe {
         libc::posix_fadvise(
@@ -152,12 +176,7 @@ async fn publish_update(
     }
     ensure!(hash.finish() == digest, "SD staging verification failed.");
 
-    let mut uuid = [0; 16];
-    disk.seek(SeekFrom::Start(
-        offset + ROOT_START * SECTOR + EXT4_UUID_OFFSET,
-    ))
-    .await?;
-    disk.read_exact(&mut uuid).await?;
+    let uuid = root_uuid(disk, offset + ROOT_START * SECTOR).await?;
     before_pending(uuid)?;
 
     // Write the bootloader marker last so interrupted uploads never become pending.
@@ -168,7 +187,7 @@ async fn publish_update(
     disk.seek(SeekFrom::Start(marker_offset)).await?;
     disk.write_all(&marker).await?;
     disk.sync_all().await?;
-    Ok(())
+    Ok(uuid)
 }
 
 async fn receive_zip(
@@ -254,7 +273,7 @@ pub async fn install_zip(
     reader: impl AsyncRead + Unpin,
     expected: Option<[u8; 32]>,
     before_pending: impl FnOnce([u8; 16]) -> Result<()>,
-) -> Result<()> {
+) -> Result<[u8; 16]> {
     check_nor_boot().await?;
     let _lock = UPLOAD_LOCK
         .try_lock()
@@ -313,7 +332,7 @@ async fn install_image(
     reader: impl AsyncRead + Unpin,
     length: u64,
     before_pending: impl FnOnce([u8; 16]) -> Result<()>,
-) -> Result<()> {
+) -> Result<[u8; 16]> {
     let disk_sectors = check_capacity(length).await?;
     let marker_offset = (disk_sectors - 1) * SECTOR;
     let offset = marker_offset - length;
@@ -328,13 +347,7 @@ async fn install_image(
         .await
         .context("Read the SD partition table")?;
     validate_mbr(&sector).context("Check the installed SD partition table")?;
-    disk.seek(SeekFrom::Start(marker_offset))
-        .await
-        .context("Seek to the update record")?;
-    disk.read_exact(&mut sector)
-        .await
-        .context("Read the update record")?;
-    if &sector[..8] == UPDATE_MAGIC || Path::new(UPDATE_FILE).exists() {
+    if pending(&mut disk).await? || Path::new(UPDATE_FILE).exists() {
         anyhow::bail!(Conflict("An update is already pending."));
     }
     let digest = timeout(

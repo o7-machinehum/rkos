@@ -2,57 +2,134 @@
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Rookit Labs Software Update</title>
+<title>Rookit Labs Device Settings</title>
 <link rel="stylesheet" href="/style.css">
-<h1>Rookit Labs Software Update</h1>
-<nav><a href="/setup">Device setup</a></nav>
+<h1>Rookit Labs</h1>
+<h2>Firmware update</h2>
+<p id="version"></p>
 <form id="upload">
-  <div id="local-image">
-    <label for="image">Select a firmware ZIP</label>
-    <input id="image" type="file" accept=".zip" required>
-  </div>
-  <p id="dashboard-image" hidden></p>
+  <label for="image">Select a firmware ZIP</label>
+  <input id="image" type="file" accept=".zip" required>
   <button>Install update</button>
 </form>
 <p id="status" role="status"></p>
-<script src="/dashboard-link.js"></script>
+
+<hr>
+
+<h2 id="change-password">Root password</h2>
+<form id="password-form" method="post">
+  <label for="current">Current root password</label>
+  <input id="current" type="password" autocomplete="current-password" maxlength="128" aria-describedby="current-password-help">
+  <small id="current-password-help">On a new device, the current root password is empty.</small>
+  <label for="password">New root password</label>
+  <input id="password" type="password" autocomplete="new-password" minlength="8" maxlength="128" aria-describedby="new-password-help" required>
+  <small id="new-password-help">Save your new password somewhere safe. We can’t recover it.</small>
+  <label for="confirmation">Verify new root password</label>
+  <input id="confirmation" type="password" autocomplete="new-password" maxlength="128" required>
+  <button>Change root password</button>
+</form>
+<p id="password-status" role="status"></p>
 <script>
 const form = document.querySelector('#upload');
 const button = form.querySelector('button');
 const status = document.querySelector('#status');
 const file = document.querySelector('#image');
-let dashboardImage;
-const updated = connectDashboard('update', (image, origin) => {
-  if (!(image instanceof File) || !image.size || !/\.zip$/i.test(image.name)) return;
-  dashboardImage = image;
-  const message = document.querySelector('#dashboard-image');
-  message.textContent = `Install ${image.name} selected at ${origin}?`;
-  message.hidden = false;
-  document.querySelector('#local-image').hidden = true;
-  file.required = false;
-});
-form.addEventListener('submit', async (event) => {
-  event.preventDefault();
-  button.disabled = true;
-  status.textContent = 'Uploading firmware ZIP…';
-  try {
-    const image = dashboardImage ?? file.files[0];
-    if (!/\.zip$/i.test(image.name)) {
-      status.textContent = 'Choose a firmware ZIP.';
-      button.disabled = false;
-      return;
+const passwordForm = document.querySelector('#password-form');
+const passwordButton = passwordForm.querySelector('button');
+
+async function runningFirmware() {
+  const response = await fetch('/update', {cache: 'no-store', signal: AbortSignal.timeout(5000)});
+  if (!response.ok) return;
+  const info = await response.json();
+  if (info.version) document.querySelector('#version').textContent = `Installed version ${info.version}`;
+  return info;
+}
+
+async function confirmUpdate(expected) {
+  if (!expected.boot || !expected.image) {
+    throw new Error('Firmware received, but the device cannot confirm this update.');
+  }
+  status.textContent = 'Installing firmware and waiting for the device to restart. Keep USB connected.';
+  const deadline = Date.now() + 5 * 60 * 1000;
+  while (Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 3000));
+    // USB disappears during reboot. Even a reinstall of the same image needs a new boot.
+    const current = await runningFirmware().catch(() => null);
+    if (!current?.boot || current.boot === expected.boot) continue;
+    history.replaceState(null, '');
+    if (current.image !== expected.image) {
+      throw new Error('The device restarted with different firmware. The update could not be verified.');
     }
-    const response = await fetch('/update', {
-      method: 'POST',
-      headers: {'Content-Type': 'application/zip'},
-      body: image,
+    status.className = 'success';
+    status.textContent = 'Firmware updated successfully. The device restarted with the verified image.';
+    return;
+  }
+  throw new Error('Could not confirm the update. Check the USB connection and reload this page to check again.');
+}
+
+async function install(expected) {
+  button.disabled = file.disabled = passwordButton.disabled = true;
+  status.className = '';
+  try {
+    if (!expected) {
+      const image = file.files[0];
+      if (!/\.zip$/i.test(image.name)) throw new Error('Choose a firmware ZIP.');
+      status.textContent = 'Uploading and verifying firmware…';
+      const response = await fetch('/update', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/zip'},
+        body: image,
+      });
+      if (!response.ok) throw new Error(await response.text());
+      expected = await response.json();
+      history.replaceState(expected, '');
+    }
+    await confirmUpdate(expected);
+    form.reset();
+  } catch (error) {
+    status.className = 'error';
+    status.textContent = error instanceof TypeError ? 'The upload connection closed. Check the USB cable.' : error.message;
+  } finally {
+    button.disabled = file.disabled = passwordButton.disabled = false;
+  }
+}
+
+form.addEventListener('submit', event => {
+  event.preventDefault();
+  install();
+});
+if (history.state?.image) install(history.state);
+else runningFirmware().catch(() => {});
+
+const passwordStatus = document.querySelector('#password-status');
+const password = document.querySelector('#password');
+const confirmation = document.querySelector('#confirmation');
+passwordForm.addEventListener('input', () => confirmation.setCustomValidity(''));
+passwordForm.addEventListener('submit', async event => {
+  event.preventDefault();
+  if (password.value !== confirmation.value) {
+    confirmation.setCustomValidity('The new passwords must match.');
+    confirmation.reportValidity();
+    return;
+  }
+  passwordButton.disabled = button.disabled = true;
+  passwordStatus.textContent = '';
+  try {
+    const response = await fetch('/password', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        current_password: document.querySelector('#current').value,
+        new_password: password.value,
+      }),
     });
-    status.textContent = await response.text();
-    button.disabled = response.ok;
-    if (response.ok && dashboardImage) updated();
-  } catch {
-    status.textContent = 'The upload connection closed.';
-    button.disabled = false;
+    passwordStatus.textContent = await response.text();
+    passwordStatus.className = response.ok ? 'success' : 'error';
+    if (response.ok) passwordForm.reset();
+  } catch (error) {
+    passwordStatus.className = 'error';
+    passwordStatus.textContent = error.message;
+  } finally {
+    passwordButton.disabled = button.disabled = false;
   }
 });
 </script>

@@ -21,18 +21,15 @@ small { font-size: .8125rem; }
 a { color: var(--accent); text-underline-offset: .2em; }
 code, pre, dd { font-family: ui-monospace, monospace; }
 
-nav {
-  display: flex;
-  flex-wrap: wrap;
-  gap: .25rem .75rem;
-  margin-bottom: 1.5rem;
-  padding-bottom: .5rem;
-  border-bottom: 1px solid var(--line);
-  font-size: .875rem;
-}
+h2 { margin: 0 0 .75rem; font-size: 1.1rem; font-weight: 600; }
+hr { margin: 1.75rem 0; border: 0; border-top: 1px solid var(--line); }
+#version { margin: -.5rem 0 1rem; font-size: .875rem; overflow-wrap: anywhere; }
+[role=status] { font-size: .9rem; }
+.success { color: #176439; font-weight: 600; }
+.error { color: #992e28; }
 
 form { display: grid; justify-items: start; gap: .85rem; margin-bottom: 1rem; }
-form > * { width: 100%; }
+form > * { width: 100%; min-width: 0; }
 form > button { width: auto; }
 label { display: block; font-size: .9rem; font-weight: 600; }
 label :is(select, input:not([type=checkbox])) { display: block; margin-top: .25rem; font-weight: 400; }
@@ -50,7 +47,7 @@ input:not([type=checkbox], [type=file]), select {
   background: #fff;
 }
 input[type=checkbox] { min-height: 0; margin: 0 .5rem 0 0; vertical-align: middle; }
-input[type=file] { min-height: 0; border: 0; }
+input[type=file] { max-width: 100%; min-height: 0; border: 0; }
 input[type=file]::file-selector-button {
   margin-right: .55rem;
   padding: .25rem .5rem;

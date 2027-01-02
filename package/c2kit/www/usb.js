@@ -1,8 +1,8 @@
 export class DeviceTabClosedError extends Error {}
 
-export function handoffToDevice(notify, path, action, load, prompt) {
+export function provisionOverUsb(notify, load) {
   const usbOrigin = "http://192.168.77.1:8080";
-  const url = new URL(path, usbOrigin);
+  const url = new URL("/setup", usbOrigin);
   url.hash = new URLSearchParams({ dashboard: location.origin });
   const tab = window.open(url, "_blank");
   if (!tab) throw new Error("Allow pop-ups for this dashboard and try again.");
@@ -27,20 +27,20 @@ export function handoffToDevice(notify, path, action, load, prompt) {
 
     async function receive(event) {
       if (event.origin !== usbOrigin || event.source !== tab) return;
-      if (event.data === `c2kit:${action}:ready`) {
+      if (event.data === "c2kit:setup:ready") {
         clearTimeout(connectionTimeout);
         try {
           payload ??= load();
           const data = await payload;
           if (tab.closed) return;
-          tab.postMessage({ type: `c2kit:${action}:payload`, data }, usbOrigin);
-          notify(prompt);
+          tab.postMessage({ type: "c2kit:setup:payload", data }, usbOrigin);
+          notify("Finish linking in the device tab.");
         } catch (error) {
           finish(error);
         }
-      } else if (payload && event.data === `c2kit:${action}:complete`) {
+      } else if (payload && event.data === "c2kit:setup:complete") {
         finish();
-        if (action === "setup") tab.close();
+        tab.close();
       }
     }
 

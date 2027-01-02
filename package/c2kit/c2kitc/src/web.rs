@@ -26,13 +26,41 @@ fn response(status: StatusCode, mime: &'static str, message: String) -> Response
     reply
 }
 
+// POST identifies the staged image. GET identifies the image running on this boot.
+fn firmware(status: StatusCode, uuid: [u8; 16]) -> Response<Full<Bytes>> {
+    let boot = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").unwrap_or_default();
+    let mut info = serde_json::json!({
+        "boot": boot.trim(),
+        "image": format!("{:032x}", u128::from_be_bytes(uuid)),
+    });
+    if status == StatusCode::OK {
+        info["version"] = crate::os_version().into();
+    }
+    let mut reply = response(status, "application/json", info.to_string());
+    reply.headers_mut().insert(
+        header::CACHE_CONTROL,
+        header::HeaderValue::from_static("no-store"),
+    );
+    reply
+}
+
 async fn handle(request: Request<Incoming>) -> Result<Response<Full<Bytes>>, Infallible> {
     let path = request.uri().path();
     if request.method() == Method::GET {
         let (mime, page) = match path {
             "/" => ("text/html; charset=utf-8", include_str!("update.html")),
             "/setup" => ("text/html; charset=utf-8", include_str!("setup.html")),
-            "/password" => ("text/html; charset=utf-8", include_str!("password.html")),
+            "/update" => {
+                return Ok(match ota::installed_uuid().await {
+                    Ok(Some(uuid)) => firmware(StatusCode::OK, uuid),
+                    Ok(None) => response(StatusCode::ACCEPTED, "application/json", "{}".into()),
+                    Err(_) => response(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "text/plain; charset=utf-8",
+                        "Could not read the installed firmware.".into(),
+                    ),
+                });
+            }
             "/style.css" => ("text/css; charset=utf-8", include_str!("style.css")),
             "/dashboard-link.js" => (
                 "text/javascript; charset=utf-8",
@@ -62,19 +90,19 @@ async fn handle(request: Request<Incoming>) -> Result<Response<Full<Bytes>>, Inf
             (&Method::POST, "/password") => save_form(request, 2048, provision::change_password)
                 .await
                 .map(|_| (StatusCode::OK, "Root password updated.")),
-            (&Method::POST, "/update") => upload(request).await.map(|_| {
-                // Give the browser time to receive the response before rebooting.
-                tokio::spawn(async {
-                    sleep(Duration::from_secs(2)).await;
-                    if let Err(error) = Command::new("/sbin/reboot").spawn() {
-                        eprintln!("c2kitc OTA: reboot: {error}");
-                    }
-                });
-                (
-                    StatusCode::ACCEPTED,
-                    "Image received. The device is rebooting.",
-                )
-            }),
+            (&Method::POST, "/update") => match upload(request).await {
+                Ok(uuid) => {
+                    // Give the browser time to receive the response before rebooting.
+                    tokio::spawn(async {
+                        sleep(Duration::from_secs(2)).await;
+                        if let Err(error) = Command::new("/sbin/reboot").spawn() {
+                            eprintln!("c2kitc OTA: reboot: {error}");
+                        }
+                    });
+                    return Ok(firmware(StatusCode::ACCEPTED, uuid));
+                }
+                Err(error) => Err(error),
+            },
             _ => Ok((StatusCode::NOT_FOUND, "Not found.")),
         };
     let (status, message) = match result {
@@ -138,7 +166,7 @@ async fn save_form<T: serde::de::DeserializeOwned + Send + 'static>(
         .map_err(|error| (StatusCode::BAD_REQUEST, error))
 }
 
-async fn upload(request: Request<Incoming>) -> WebResult<()> {
+async fn upload(request: Request<Incoming>) -> WebResult<[u8; 16]> {
     if request
         .headers()
         .get(header::CONTENT_TYPE)

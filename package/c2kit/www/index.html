@@ -150,7 +150,7 @@
                 </dl>
               </section>
             </div>
-            <section class="settings-section" aria-labelledby="cloud-firmware-heading" data-requires-online hidden>
+            <section id="cloud-firmware" class="settings-section" aria-labelledby="cloud-firmware-heading" hidden>
               <h3 id="cloud-firmware-heading">Firmware update</h3>
               <form id="firmware-form" class="settings-form settings-inline">
                 <label>Firmware ZIP <input name="image" type="file" accept=".zip" required></label>
@@ -181,14 +181,11 @@
             </section>
             <section class="settings-section settings-row" aria-labelledby="root-password-heading">
               <h3 id="root-password-heading">Root password</h3>
-              <a class="settings-action" href="http://192.168.77.1:8080/password" target="_blank" rel="noopener">Change root password</a>
+              <a class="settings-action" href="http://192.168.77.1:8080/#change-password" target="_blank" rel="noopener">Change root password</a>
             </section>
-            <section class="settings-section" aria-labelledby="usb-firmware-heading">
+            <section class="settings-section settings-row" aria-labelledby="usb-firmware-heading">
               <h3 id="usb-firmware-heading">Firmware update</h3>
-              <form id="usb-update-form" class="settings-form settings-inline">
-                <label>Firmware ZIP <input name="image" type="file" accept=".zip" required></label>
-                <button class="settings-action" type="submit">Update over USB</button>
-              </form>
+              <a class="settings-action" href="http://192.168.77.1:8080/" target="_blank" rel="noopener noreferrer">Update over USB</a>
             </section>
           </div>
         </section>

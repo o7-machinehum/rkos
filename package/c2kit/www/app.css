@@ -209,6 +209,8 @@ main.signed-in {
 .settings-section h3 { margin: 0; font-size: 1rem; }
 .settings-section p { margin: .25rem 0 0; font-size: .875rem; }
 .settings-section > :is(p, ul):empty { display: none; }
+#firmware-state[data-state="complete"] { color: #176439; font-weight: 600; }
+#firmware-state[data-state="failed"] { color: var(--error); }
 .settings-row { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .5rem 1rem; }
 .settings-action {
   display: inline-flex;

@@ -4,10 +4,7 @@ use c2kit_common::{JobResult, valid_token};
 use openssl::sha::sha256;
 use serde::{Deserialize, Serialize};
 use std::{path::Path, process::Command};
-use tokio::{
-    fs,
-    io::{AsyncRead, AsyncReadExt, AsyncSeekExt, SeekFrom},
-};
+use tokio::{fs, io::AsyncRead};
 
 const RECEIPT: &str = "/config/firmware-receipt.json";
 
@@ -23,16 +20,16 @@ pub async fn boot_result(device_key: &str) -> Option<JobResult> {
     if receipt.device != sha256(device_key.as_bytes()) {
         return None;
     }
-    let mut root = fs::File::open("/dev/mmcblk0p1").await.ok()?;
-    root.seek(SeekFrom::Start(ota::EXT4_UUID_OFFSET))
-        .await
-        .ok()?;
-    let mut uuid = [0; 16];
-    root.read_exact(&mut uuid).await.ok()?;
-    (uuid == receipt.uuid).then(|| JobResult {
+    let installed = ota::installed_uuid().await.ok()??;
+    let success = installed == receipt.uuid;
+    Some(JobResult {
         id: receipt.id,
-        success: true,
-        detail: "Booted the verified firmware image.".into(),
+        success,
+        detail: if success {
+            "Booted the verified firmware image.".into()
+        } else {
+            "The device restarted with a different firmware image.".into()
+        },
     })
 }
 

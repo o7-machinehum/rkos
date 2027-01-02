@@ -1,5 +1,5 @@
 import { createTerminal } from "./terminal.js";
-import { DeviceTabClosedError, handoffToDevice } from "./usb.js";
+import { DeviceTabClosedError, provisionOverUsb } from "./usb.js";
 
 const byId = (id) => document.getElementById(id);
 const pages = ["login", "register", "about", "recover", "verify-email", "reset-password", "dashboard"];
@@ -125,10 +125,19 @@ function renderSelection() {
     byId("device-" + field).textContent = typeof value === "string" && value ? value : "—";
   }
   byId("device-status").dataset.online = String(device.online);
-  const queued = device.firmwareState === "queued";
-  byId("firmware-state").textContent = device.firmwareDetail || (queued ? "Waiting for the device to check in." : "");
   const firmwareForm = byId("firmware-form");
-  byId("queue-firmware").disabled = firmwareForm.dataset.uploading === "true" || queued;
+  const state = firmwareForm.dataset.uploading === String(device.id) ? "uploading" : device.firmwareState;
+  const status = byId("firmware-state");
+  byId("cloud-firmware").hidden = !device.online && !state;
+  firmwareForm.hidden = !device.online || state === "queued";
+  status.dataset.state = state || "";
+  const message = {
+    uploading: "Uploading firmware…",
+    queued: "Firmware uploaded. Waiting for the device to restart and confirm installation.",
+    complete: "Firmware updated successfully. The device restarted with the verified image.",
+    failed: "Firmware update failed. " + (device.firmwareDetail || ""),
+  }[state] || "";
+  if (status.textContent !== message) status.textContent = message;
 }
 
 const deviceTabs = [...byId("device-tabs").querySelectorAll('[role="tab"]')];
@@ -324,7 +333,8 @@ onSubmit("firmware-form", async ({ image }) => {
   if (!/\.zip$/i.test(image.name)) throw new Error("Choose a firmware ZIP.");
   const id = selectedDevice;
   const form = byId("firmware-form");
-  form.dataset.uploading = "true";
+  form.dataset.uploading = id;
+  renderSelection();
   try {
     const response = await fetch(`/api/device/firmware/${id}`, {
       method: "POST",
@@ -335,10 +345,9 @@ onSubmit("firmware-form", async ({ image }) => {
       const error = await response.json().catch(() => ({}));
       throw new Error(error.error || "Firmware upload failed.");
     }
-    await refresh();
-    if (selectedDevice === id) notify("Firmware uploaded. Waiting for the device.");
   } finally {
     delete form.dataset.uploading;
+    if (page === "dashboard") await refresh();
   }
 });
 onClick("sign-out", async () => {
@@ -351,19 +360,14 @@ onClick("provision-selected-device", async () => {
   const key = !device.lastSeen && enrollment?.id === id ? enrollment.key : undefined;
   if (!key && !window.confirm("Provisioning this device will replace its existing key. Continue?")) return;
 
-  await handoffToDevice(notify, "/setup", "setup", async () => {
+  await provisionOverUsb(notify, async () => {
     const bundle = await request("/api/provision", { id, device_key: key });
     // Keep the issued key for a retry if the user closes the USB tab.
     if (selectedDevice === id) enrollment = { id, key: bundle.device_key };
     return bundle;
-  }, "Finish linking in the device tab.");
+  });
   if (enrollment?.id === id) enrollment = undefined;
   notify("Device linked. It will check in when it has internet access.");
-});
-onSubmit("usb-update-form", async ({ image }) => {
-  if (!/\.zip$/i.test(image.name)) throw new Error("Choose a firmware ZIP.");
-  await handoffToDevice(notify, "/", "update", () => image, "Confirm the update in the device tab.");
-  notify("The device accepted the update and is rebooting.");
 });
 byId("device-list").addEventListener("click", async (event) => {
   const button = event.target.closest("button");
